@@ -62,9 +62,9 @@ namespace ClaimsPortal.Services
         Task<Data.SubClaim> UpdateSubClaimAsync(Data.SubClaim subClaim);
 
         // Sub-Claim Close/Reopen Operations
-        Task CloseSubClaimWithDetailsAsync(int subClaimId, string reason, string remarks, string closedBy);
-        Task ReopenSubClaimWithDetailsAsync(int subClaimId, string reason, string remarks, decimal expenseReserve, decimal indemnityReserve, string reopenedBy);
-        Task<PreviousReservesResult> GetPreviousReservesAsync(int subClaimId);
+        Task CloseSubClaimWithDetailsAsync(long subClaimId, string reason, string remarks, string closedBy);
+        Task ReopenSubClaimWithDetailsAsync(long subClaimId, string reason, string remarks, decimal expenseReserve, decimal indemnityReserve, string reopenedBy);
+        Task<PreviousReservesResult> GetPreviousReservesAsync(long subClaimId);
 
         // Vehicle Operations
         Task<Data.Vehicle> AddVehicleAsync(Data.Vehicle vehicle);
@@ -272,6 +272,8 @@ namespace ClaimsPortal.Services
                 };
             }
 
+            await ValidateSubClaimIdentityInputAsync(fnol.FnolId, request.ClaimData.SubClaims);
+
             // Map claim data to FNOL
             var claim = request.ClaimData;
             PolicyMapper.ApplyPolicyToFnol(claim.PolicyInfo, fnol);
@@ -338,7 +340,7 @@ namespace ClaimsPortal.Services
 
             await _context.SaveChangesAsync();
 
-            // Clear existing related entities before re-saving (for draft updates)
+            // Clear replaceable related entities before re-saving (for draft updates).
             await ClearRelatedEntitiesAsync(fnol.FnolId);
 
             // Save related entities (vehicles, claimants, sub-claims, witnesses, authorities, etc.)
@@ -366,6 +368,8 @@ namespace ClaimsPortal.Services
                     FnolNumber = await GenerateFnolNumberAsync()
                 };
             }
+
+            await ValidateSubClaimIdentityInputAsync(fnol.FnolId, request.ClaimData.SubClaims);
 
             // Generate Claim Number if not exists
             if (string.IsNullOrEmpty(fnol.ClaimNumber))
@@ -429,7 +433,7 @@ namespace ClaimsPortal.Services
 
             await _context.SaveChangesAsync();
 
-            // Clear existing related entities before re-saving (prevents duplicates when updating)
+            // Clear replaceable related entities before re-saving (prevents duplicates when updating).
             await ClearRelatedEntitiesAsync(fnol.FnolId);
 
             // Save related entities (vehicles, claimants, sub-claims, etc.)
@@ -493,11 +497,47 @@ namespace ClaimsPortal.Services
             var existingPropertyDamages = await _context.FnolPropertyDamages.Where(pd => pd.FnolId == fnolId).ToListAsync();
             _context.FnolPropertyDamages.RemoveRange(existingPropertyDamages);
 
-            // Clear existing sub-claims
-            var existingSubClaims = await _context.SubClaims.Where(s => s.FnolId == fnolId).ToListAsync();
-            _context.SubClaims.RemoveRange(existingSubClaims);
-
             await _context.SaveChangesAsync();
+        }
+
+        private async Task ValidateSubClaimIdentityInputAsync(
+            long fnolId,
+            List<Models.SubClaim>? subClaims)
+        {
+            var existing = await _context.SubClaims
+                .Where(s => s.FnolId == fnolId)
+                .Select(s => new { s.SubClaimId, s.FeatureNumber })
+                .ToListAsync();
+            var existingIds = existing.Select(s => s.SubClaimId).ToHashSet();
+            var existingFeatureNumbers = existing.Select(s => s.FeatureNumber).ToHashSet();
+            var seenIds = new HashSet<long>();
+
+            foreach (var subClaim in subClaims ?? new List<Models.SubClaim>())
+            {
+                if (subClaim.SubClaimId < 0)
+                {
+                    throw new InvalidOperationException($"Invalid SubClaim identity {subClaim.SubClaimId} for feature {subClaim.FeatureNumber}.");
+                }
+
+                var requestedId = subClaim.SubClaimId;
+                if (requestedId > 0)
+                {
+                    if (!seenIds.Add(requestedId))
+                    {
+                        throw new InvalidOperationException($"SubClaim {requestedId} was supplied more than once.");
+                    }
+
+                    if (!existingIds.Contains(requestedId))
+                    {
+                        throw new InvalidOperationException($"SubClaim {requestedId} does not belong to FNOL {fnolId}.");
+                    }
+                }
+                else if (subClaim.FeatureNumber > 0 && existingFeatureNumbers.Contains(subClaim.FeatureNumber))
+                {
+                    throw new InvalidOperationException(
+                        $"Feature number {subClaim.FeatureNumber} already exists for FNOL {fnolId}; its SubClaim identity is required for an update.");
+                }
+            }
         }
 
         private async Task SaveRelatedEntitiesAsync(Data.Fnol fnol, Claim claim, string createdBy)
@@ -1482,64 +1522,198 @@ namespace ClaimsPortal.Services
                 });
             }
 
-            // Save sub-claims
-            int featureNumber = 1;
             // Determine base identifier for sub-claim numbers: prefer ClaimNumber, fall back to FnolNumber, then FnolId
             var baseClaimId = !string.IsNullOrEmpty(fnol.ClaimNumber)
                 ? fnol.ClaimNumber
                 : (!string.IsNullOrEmpty(fnol.FnolNumber) ? fnol.FnolNumber : $"F{fnol.FnolId}");
             var subclaimMappings = new List<(ClaimsPortal.Models.SubClaim sc, Data.SubClaim entity)>();
+            var newSubclaimMappings = new List<(ClaimsPortal.Models.SubClaim sc, Data.SubClaim entity)>();
+            var existingSubClaims = await _context.SubClaims
+                .Where(s => s.FnolId == fnol.FnolId)
+                .ToDictionaryAsync(s => s.SubClaimId);
+            var usedFeatureNumbers = existingSubClaims.Values.Select(s => s.FeatureNumber).ToHashSet();
+            var featureNumber = usedFeatureNumbers.DefaultIfEmpty(0).Max() + 1;
+            var seenSubClaimIds = new HashSet<long>();
+
             foreach (var sc in subClaims)
             {
-                var subClaim = new Data.SubClaim
+                if (sc.SubClaimId < 0)
                 {
-                    FnolId = fnol.FnolId,
-                    ClaimNumber = baseClaimId,
-                    SubClaimNumber = $"{baseClaimId}-{featureNumber:D2}",
-                    FeatureNumber = featureNumber,
-                    ClaimantName = sc.ClaimantName,
-                    ClaimantType = sc.ClaimType,
-                    Coverage = sc.Coverage,
-                    CoverageLimits = sc.CoverageLimits,
-                    ExpenseReserve = sc.ExpenseReserve,
-                    IndemnityReserve = sc.IndemnityReserve,
-                    AssignedAdjusterName = sc.AssignedAdjusterName,
-                    SubClaimStatus = 'O',
-                    OpenedDate = DateTime.Now,
-                    CreatedDate = DateTime.Now,
-                    CreatedBy = createdBy
-                };
+                    throw new InvalidOperationException($"Invalid SubClaim identity {sc.SubClaimId} for feature {sc.FeatureNumber}.");
+                }
 
-                // Try to get claimant entity ID from map
+                var requestedSubClaimId = sc.SubClaimId;
+                Data.SubClaim subClaim;
+                var isNewSubClaim = requestedSubClaimId == 0;
+
+                if (!isNewSubClaim)
+                {
+                    if (!seenSubClaimIds.Add(requestedSubClaimId))
+                    {
+                        throw new InvalidOperationException($"SubClaim {requestedSubClaimId} was supplied more than once.");
+                    }
+
+                    if (!existingSubClaims.TryGetValue(requestedSubClaimId, out subClaim!))
+                    {
+                        throw new InvalidOperationException($"SubClaim {requestedSubClaimId} does not belong to FNOL {fnol.FnolId}.");
+                    }
+
+                    subClaim.ClaimNumber = baseClaimId;
+                    subClaim.ClaimantName = sc.ClaimantName;
+                    subClaim.ClaimantType = sc.ClaimType;
+                    subClaim.Coverage = sc.Coverage;
+                    subClaim.CoverageLimits = sc.CoverageLimits;
+                    subClaim.AssignedAdjusterName = sc.AssignedAdjusterName;
+                    subClaim.AssignedAdjusterId = long.TryParse(sc.AssignedAdjusterId, out var existingAdjusterId)
+                        ? existingAdjusterId
+                        : null;
+                    subClaim.ModifiedDate = DateTime.Now;
+                    subClaim.ModifiedBy = createdBy;
+                }
+                else
+                {
+                    if (sc.FeatureNumber > 0 && usedFeatureNumbers.Contains(sc.FeatureNumber))
+                    {
+                        throw new InvalidOperationException(
+                            $"Feature number {sc.FeatureNumber} already exists for FNOL {fnol.FnolId}; its SubClaim identity is required for an update.");
+                    }
+
+                    while (usedFeatureNumbers.Contains(featureNumber))
+                    {
+                        featureNumber++;
+                    }
+
+                    subClaim = new Data.SubClaim
+                    {
+                        FnolId = fnol.FnolId,
+                        ClaimNumber = baseClaimId,
+                        SubClaimNumber = $"{baseClaimId}-{featureNumber:D2}",
+                        FeatureNumber = featureNumber,
+                        ClaimantName = sc.ClaimantName,
+                        ClaimantType = sc.ClaimType,
+                        Coverage = sc.Coverage,
+                        CoverageLimits = sc.CoverageLimits,
+                        ExpenseReserve = sc.ExpenseReserve,
+                        IndemnityReserve = sc.IndemnityReserve,
+                        AssignedAdjusterName = sc.AssignedAdjusterName,
+                        SubClaimStatus = 'O',
+                        OpenedDate = DateTime.Now,
+                        CreatedDate = DateTime.Now,
+                        CreatedBy = createdBy
+                    };
+                    subClaim.AssignedAdjusterId = long.TryParse(sc.AssignedAdjusterId, out var newAdjusterId)
+                        ? newAdjusterId
+                        : null;
+
+                    featureNumber++;
+                    usedFeatureNumbers.Add(subClaim.FeatureNumber);
+                    _context.SubClaims.Add(subClaim);
+                    newSubclaimMappings.Add((sc, subClaim));
+                }
+
                 if (claimantEntityMap.TryGetValue(sc.ClaimantName, out long claimantEntityId))
                 {
                     subClaim.ClaimantEntityId = claimantEntityId;
                 }
 
-                // Parse adjuster ID if provided
-                if (!string.IsNullOrEmpty(sc.AssignedAdjusterId) && long.TryParse(sc.AssignedAdjusterId, out long adjusterId))
-                {
-                    subClaim.AssignedAdjusterId = adjusterId;
-                }
-
-                _context.SubClaims.Add(subClaim);
                 subclaimMappings.Add((sc, subClaim));
-                featureNumber++;
             }
 
             await _context.SaveChangesAsync();
 
-            // Map DB-generated SubClaim IDs back to the DTO subclaims so subsequent logic (letter generation) can reference SubClaimId
+            // Seed Reserves + ReserveHistory for the feature's initial reserves so payments can be posted
             try
             {
-                foreach (var pair in subclaimMappings)
+                var categories = await _context.PaymentCategories.Where(c => c.IsActive).ToListAsync();
+                var indemnityCatId = categories.FirstOrDefault(c => c.CategoryCode == "INDEMNITY")?.CategoryId ?? 0;
+                var expenseCatId = categories.FirstOrDefault(c => c.CategoryCode == "EXPENSE")?.CategoryId ?? 0;
+
+                foreach (var pair in newSubclaimMappings)
                 {
-                    // DTO uses `Id` for sub-claim identifier while DB entity uses `SubClaimId`
-                    pair.sc.Id = (int)pair.entity.SubClaimId;
-                    pair.sc.FeatureNumber = pair.entity.FeatureNumber;
+                    var sub = pair.entity;
+                    if (sub.IndemnityReserve > 0 && indemnityCatId > 0)
+                    {
+                        var r = new Data.Reserve { ClaimNumber = sub.ClaimNumber, SubClaimId = sub.SubClaimId, CategoryId = indemnityCatId, Amount = sub.IndemnityReserve, Available = sub.IndemnityReserve, IsActive = true, CreatedBy = createdBy, CreatedOn = DateTimeOffset.UtcNow };
+                        _context.Reserves.Add(r);
+                        await _context.SaveChangesAsync();
+                        _context.ReserveHistory.Add(new Data.ReserveHistory { ReserveId = r.ReserveId, ChangeType = "Setup", Amount = sub.IndemnityReserve, BalanceAfter = sub.IndemnityReserve, Notes = "Initial reserve (feature setup)", CreatedBy = createdBy, CreatedOn = DateTimeOffset.UtcNow });
+                    }
+                    if (sub.ExpenseReserve > 0 && expenseCatId > 0)
+                    {
+                        var r = new Data.Reserve { ClaimNumber = sub.ClaimNumber, SubClaimId = sub.SubClaimId, CategoryId = expenseCatId, Amount = sub.ExpenseReserve, Available = sub.ExpenseReserve, IsActive = true, CreatedBy = createdBy, CreatedOn = DateTimeOffset.UtcNow };
+                        _context.Reserves.Add(r);
+                        await _context.SaveChangesAsync();
+                        _context.ReserveHistory.Add(new Data.ReserveHistory { ReserveId = r.ReserveId, ChangeType = "Setup", Amount = sub.ExpenseReserve, BalanceAfter = sub.ExpenseReserve, Notes = "Initial reserve (feature setup)", CreatedBy = createdBy, CreatedOn = DateTimeOffset.UtcNow });
+                    }
+                }
+                await _context.SaveChangesAsync();
+            }
+            catch { /* reserve seeding is best-effort; feature creation should not fail on it */ }
+
+            // Return persisted identities for both existing and newly created features.
+            foreach (var pair in subclaimMappings)
+            {
+                pair.sc.SubClaimId = pair.entity.SubClaimId;
+                pair.sc.FeatureNumber = pair.entity.FeatureNumber;
+            }
+
+            // Auto-start workflow instances for newly created sub-claims
+            try
+            {
+                foreach (var pair in newSubclaimMappings)
+                {
+                    var dbSub = pair.entity;
+
+                    // Determine workflow version to use: prefer template matching coverage, else latest active version
+                    long? selectedVersionId = null;
+                    var cov = (dbSub.Coverage ?? string.Empty).Trim();
+                    if (!string.IsNullOrEmpty(cov))
+                    {
+                        var tpl = await _context.WorkflowTemplates.FirstOrDefaultAsync(t => t.ClaimType == cov && t.IsActive);
+                        if (tpl != null)
+                        {
+                            var ver = await _context.WorkflowVersions.Where(v => v.TemplateId == tpl.TemplateId && v.IsActive).OrderByDescending(v => v.VersionNumber).FirstOrDefaultAsync();
+                            if (ver != null) selectedVersionId = ver.VersionId;
+                        }
+                    }
+
+                    if (!selectedVersionId.HasValue)
+                    {
+                        var ver = await _context.WorkflowVersions.Where(v => v.IsActive).OrderByDescending(v => v.VersionId).FirstOrDefaultAsync();
+                        if (ver != null) selectedVersionId = ver.VersionId;
+                    }
+
+                    if (!selectedVersionId.HasValue) continue; // no active workflow versions configured
+
+                    var inst = new WorkflowInstance
+                    {
+                        VersionId = selectedVersionId.Value,
+                        ClaimNumber = dbSub.ClaimNumber,
+                        SubClaimId = dbSub.SubClaimId,
+                        Status = "InProgress",
+                        StartedAt = DateTime.UtcNow
+                    };
+                    _context.WorkflowInstances.Add(inst);
+                    await _context.SaveChangesAsync();
+
+                    var steps = await _context.WorkflowSteps.Where(s => s.VersionId == selectedVersionId.Value).OrderBy(s => s.StepOrder).ToListAsync();
+                    foreach (var s in steps)
+                    {
+                        _context.WorkflowStepInstances.Add(new WorkflowStepInstance
+                        {
+                            InstanceId = inst.InstanceId,
+                            StepId = s.StepId,
+                            State = "NotStarted",
+                            DueAt = s.SlaDays.HasValue ? (DateTime?)DateTime.UtcNow.AddDays(s.SlaDays.Value) : null
+                        });
+                    }
+                    await _context.SaveChangesAsync();
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "Failed to auto-start workflow instances for subclaims");
+            }
         }
 
         private async Task GenerateLettersForClaimInternalAsync(Claim claim, IEnumerable<string>? selectedRuleIds = null)
@@ -1604,7 +1778,7 @@ namespace ClaimsPortal.Services
             {
                 // Localize potentially-null sub fields to non-null locals to avoid dereference warnings
                 var subFeature = sub?.FeatureNumber ?? 0;
-                var subId = sub?.Id ?? 0;
+                var subId = sub?.SubClaimId ?? 0;
                 var subCoverage = sub?.Coverage ?? string.Empty;
                 var subClaimType = sub?.ClaimType ?? string.Empty;
                 var subClaimantName = sub?.ClaimantName ?? string.Empty;
@@ -2075,9 +2249,10 @@ namespace ClaimsPortal.Services
                     LicenseState = fnol.InsuredLicenseState ?? string.Empty,
                     DateOfBirth = fnol.InsuredDateOfBirth ?? DateTime.MinValue
                 },
-                SubClaims = subClaims.Select(s => new Models.SubClaim
+                SubClaims = subClaims.Select((s, index) => new Models.SubClaim
                 {
-                    Id = (int)s.SubClaimId,
+                    Id = index + 1,
+                    SubClaimId = s.SubClaimId,
                     FeatureNumber = s.FeatureNumber,
                     Coverage = s.Coverage ?? string.Empty,
                     CoverageLimits = s.CoverageLimits ?? string.Empty,
@@ -2850,9 +3025,9 @@ namespace ClaimsPortal.Services
             return subClaim;
         }
 
-        public async Task CloseSubClaimWithDetailsAsync(int subClaimId, string reason, string remarks, string closedBy)
+        public async Task CloseSubClaimWithDetailsAsync(long subClaimId, string reason, string remarks, string closedBy)
         {
-            var subClaim = await _context.SubClaims.FindAsync((long)subClaimId);
+            var subClaim = await _context.SubClaims.FindAsync(subClaimId);
             if (subClaim != null)
             {
                 subClaim.SubClaimStatus = 'C'; // Closed
@@ -2866,9 +3041,9 @@ namespace ClaimsPortal.Services
             }
         }
 
-        public async Task ReopenSubClaimWithDetailsAsync(int subClaimId, string reason, string remarks, decimal expenseReserve, decimal indemnityReserve, string reopenedBy)
+        public async Task ReopenSubClaimWithDetailsAsync(long subClaimId, string reason, string remarks, decimal expenseReserve, decimal indemnityReserve, string reopenedBy)
         {
-            var subClaim = await _context.SubClaims.FindAsync((long)subClaimId);
+            var subClaim = await _context.SubClaims.FindAsync(subClaimId);
             if (subClaim != null)
             {
                 subClaim.SubClaimStatus = 'O'; // Open
@@ -2887,9 +3062,9 @@ namespace ClaimsPortal.Services
             }
         }
 
-        public async Task<PreviousReservesResult> GetPreviousReservesAsync(int subClaimId)
+        public async Task<PreviousReservesResult> GetPreviousReservesAsync(long subClaimId)
         {
-            var subClaim = await _context.SubClaims.FindAsync((long)subClaimId);
+            var subClaim = await _context.SubClaims.FindAsync(subClaimId);
             return new PreviousReservesResult
             {
                 ExpenseReserve = subClaim?.ExpenseReserve ?? 0,

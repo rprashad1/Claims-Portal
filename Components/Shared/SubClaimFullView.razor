@@ -110,17 +110,10 @@
                             </div>
 
                             <div class="action-icon-group text-center">
-                                <button class="btn btn-link p-0" @onclick="@(() => PerformAction("LossPayment"))" title="Loss Payment">
-                                    <i class="bi bi-cash-stack" style="font-size: 1.5rem; color: #198754;"></i>
+                                <button class="btn btn-link p-0" @onclick="@(() => PerformAction("Payment"))" title="Payment">
+                                    <i class="bi bi-wallet-fill" style="font-size: 1.5rem; color: #198754;"></i>
                                 </button>
-                                <div class="action-label">Loss<br/>Payment</div>
-                            </div>
-
-                            <div class="action-icon-group text-center">
-                                <button class="btn btn-link p-0" @onclick="@(() => PerformAction("ExpensePayment"))" title="Expense Payment">
-                                    <i class="bi bi-cash-coin" style="font-size: 1.5rem; color: #198754;"></i>
-                                </button>
-                                <div class="action-label">Expense<br/>Payment</div>
+                                <div class="action-label">Payment</div>
                             </div>
 
                             <div class="action-icon-group text-center">
@@ -330,6 +323,9 @@
 
 <!-- Close/Reopen Feature Modal -->
 <CloseReopenFeatureModal @ref="closeReopenModal" OnActionCompleted="HandleCloseReopenCompleted" />
+
+<!-- Reserve Setup Modal (used for Loss/Expense Reserve actions) -->
+<ReserveSetupModal Visible="@IsReserveModalVisible" VisibleChanged="@(EventCallback.Factory.Create<bool>(this, v => IsReserveModalVisible = v))" ClaimNumber="@ClaimNumber" SubClaimId="@ReserveModalSubClaimId" FeatureLabel="@ReserveModalFeatureLabel" ReserveType="@ReserveModalType" OnSaved="@(EventCallback.Factory.Create(this, async () => await RefreshAsync()))" />
 
 <style>
     .subclaim-fullview .action-toolbar {
@@ -575,7 +571,7 @@
             // Update local status for immediate UI feedback
             foreach (var id in result.AffectedSubClaimIds)
             {
-                var subClaim = SubClaimsList.FirstOrDefault(s => s.Id == id);
+                var subClaim = SubClaimsList.FirstOrDefault(s => s.SubClaimId == id);
                 if (subClaim != null)
                 {
                     subClaim.Status = result.IsCloseOperation ? "Closed" : "Reopened";
@@ -609,8 +605,29 @@
             return;
 
         Console.WriteLine($"Action: {action}, SubClaims: {string.Join(",", SelectedSubClaims)}");
+
+        // Open reserve setup modal for reserve actions
+        if (action == "LossReserve" || action == "ExpenseReserve")
+        {
+            var first = SubClaimsList.FirstOrDefault(s => SelectedSubClaims.Contains(s.Id));
+            if (first != null)
+            {
+                ReserveModalSubClaimId = first.SubClaimId;
+                ReserveModalType = action == "LossReserve" ? "Loss" : "Expense";
+                ReserveModalFeatureLabel = $"{first.FeatureNumber:00} {first.Coverage} - {first.ClaimantName}";
+                IsReserveModalVisible = true;
+            }
+            return;
+        }
+
         StatusMessage = $"{action} action will be implemented. Selected {SelectedSubClaims.Count} feature(s).";
     }
+
+    // Reserve setup modal state
+    private bool IsReserveModalVisible { get; set; } = false;
+    private long? ReserveModalSubClaimId { get; set; }
+    private string ReserveModalType { get; set; } = "Loss";
+    private string ReserveModalFeatureLabel { get; set; } = "";
 
     private string FormatCurrency(decimal value)
     {

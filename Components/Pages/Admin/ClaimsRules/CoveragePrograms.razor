@@ -1,0 +1,140 @@
+@page "/admin/claims-rules/coverage-programs"
+@rendermode InteractiveServer
+@attribute [Authorize(Policy = ClaimsRulesPolicies.View)]
+@inject ClaimsRulesService Rules
+@inject ILogger<CoveragePrograms> Logger
+
+<PageTitle>Coverage Programs</PageTitle>
+<div class="container-fluid py-4">
+    <h1>Coverage Programs</h1>
+    <AuthorizeView Policy="@ClaimsRulesPolicies.View"><p class="text-muted">Claims Rules Windows account: @context.User.Identity?.Name</p></AuthorizeView>
+    <p>Claims Rules Administration. Catalogue capabilities are not policy coverage grants.</p>
+    @if (Error != null) { <div class="alert alert-danger" role="alert">@Error</div> }
+    <AuthorizeView Policy="@ClaimsRulesPolicies.Administer"><button class="btn btn-primary mb-3" disabled="@Busy" @onclick="Create">Create Program</button></AuthorizeView>
+    <div class="d-flex gap-2 mb-3">
+        <label>Search <input class="form-control" maxlength="150" @bind="Search" /></label>
+        <label>Status <select class="form-select" @bind="Filter">@foreach (var s in Enum.GetValues<RuleStatus>().Where(s => s != RuleStatus.Disabled)) { <option value="@s">@s</option> }</select></label>
+        <button class="btn btn-outline-primary align-self-end" disabled="@Busy" @onclick="SearchAsync">Search / Filter</button>
+    </div>
+    @if (Busy) { <p role="status">Loading / saving...</p> }
+    @if (List != null)
+    {
+        <p>Status as of @List.AsOfUtc.ToString("u"). @List.Total programs.</p>
+        <div class="table-responsive"><table class="table table-hover">
+            <thead><tr><th>Code / Name</th><th>Classification</th><th>Status</th><th>Effective / Expiration UTC</th><th>Modified</th><th>Actions</th></tr></thead>
+            <tbody>@foreach (var p in List.Items)
+            {
+                <tr><td>@p.ProgramCode<br />@p.Name</td><td>@p.Jurisdiction / @p.VehicleUse</td><td>@ClaimsRulesService.Status(p, List.AsOfUtc)</td>
+                    <td>@p.EffectiveDate.ToString("u")<br />@p.ExpirationDate?.ToString("u")</td><td>@p.ModifiedBy<br />@p.ModifiedDate.ToString("u")</td>
+                    <td><button class="btn btn-sm btn-outline-secondary" disabled="@Busy" @onclick="() => HistoryAsync(p.CoverageProgramId)">History</button>
+                        <AuthorizeView Policy="@ClaimsRulesPolicies.Administer">
+                            <button class="btn btn-sm btn-outline-primary" disabled="@(Busy || ClaimsRulesService.Status(p, List.AsOfUtc) == RuleStatus.Expired)" @onclick="() => Edit(p)">Edit</button>
+                            <button class="btn btn-sm btn-outline-warning" disabled="@(Busy || ClaimsRulesService.Status(p, List.AsOfUtc) == RuleStatus.Expired)" @onclick="() => ShowExpire(p)">Expire</button>
+                        </AuthorizeView>
+                    </td></tr>
+            }</tbody>
+        </table></div>
+        @if (List.Total == 0) { <p>No programs match these filters.</p> }
+        <button class="btn btn-outline-secondary" disabled="@(Busy || Page == 1)" @onclick="Previous">Previous</button>
+        <span>Page @Page</span>
+        <button class="btn btn-outline-secondary" disabled="@(Busy || Page * 25 >= List.Total)" @onclick="Next">Next</button>
+    }
+    @if (Form != null)
+    {
+        <section class="card mt-3"><div class="card-body">
+            <h2 class="h4">@(EditingId == 0 ? "Create Program" : "Edit Program")</h2>
+            <EditForm Model="Form" OnValidSubmit="SaveAsync" FormName="coverage-program">
+                <DataAnnotationsValidator /><ValidationSummary />
+                <fieldset disabled="@Busy"><div class="row g-3">
+                    <div class="col-md-6"><label>Program Code <InputText class="form-control" list="program-examples" @bind-Value="Form.ProgramCode" disabled="@(EditingId != 0)" /></label>
+                        <datalist id="program-examples">@foreach (var exampleCode in ClaimsRulesService.ExampleProgramCodes) { <option value="@exampleCode"></option> }</datalist></div>
+                    <div class="col-md-6"><label>Name <InputText class="form-control" @bind-Value="Form.Name" /></label></div>
+                    <div class="col-md-6"><label>Description <InputTextArea class="form-control" @bind-Value="Form.Description" /></label></div>
+                    <div class="col-md-3"><label>Jurisdiction <InputText class="form-control" @bind-Value="Form.Jurisdiction" disabled="@(EditingId != 0)" /></label></div>
+                    <div class="col-md-3"><label>Vehicle Use <InputText class="form-control" @bind-Value="Form.VehicleUse" disabled="@(EditingId != 0)" /></label></div>
+                    <div class="col-md-3"><label><InputCheckbox @bind-Value="Form.IsTlc" disabled="@(EditingId != 0)" /> Explicit NY TLC classification</label></div>
+                    <div class="col-md-3"><label>Split Limits <InputSelect class="form-select" @bind-Value="Form.SupportsSplitLimits"><option value="">Select</option><option value="true">Yes</option><option value="false">No</option></InputSelect></label></div>
+                    <div class="col-md-3"><label>Combined Single Limits <InputSelect class="form-select" @bind-Value="Form.SupportsCombinedSingleLimits"><option value="">Select</option><option value="true">Yes</option><option value="false">No</option></InputSelect></label></div>
+                    <div class="col-md-3"><label>NY PIP <InputSelect class="form-select" @bind-Value="Form.SupportsNyPip"><option value="">Select</option><option value="true">Yes</option><option value="false">No</option></InputSelect></label></div>
+                    <div class="col-md-3"><label>TLC APIP <InputSelect class="form-select" @bind-Value="Form.SupportsTlcApip"><option value="">Select</option><option value="true">Yes</option><option value="false">No</option></InputSelect></label></div>
+                    <div class="col-md-3"><label>OBEL <InputSelect class="form-select" @bind-Value="Form.SupportsObel"><option value="">Select</option><option value="true">Yes</option><option value="false">No</option></InputSelect></label></div>
+                    <div class="col-md-3"><label>Effective date UTC <InputDate class="form-control" Type="InputDateType.DateTimeLocal" @bind-Value="Form.EffectiveDate" disabled="@(EditingId != 0)" /></label></div>
+                    <div class="col-md-3"><label>Exclusive expiration UTC <InputDate class="form-control" Type="InputDateType.DateTimeLocal" @bind-Value="Form.ExpirationDate" disabled="@(EditingId != 0)" /></label></div>
+                    <div class="col-12"><label>Change Reason <InputTextArea class="form-control" @bind-Value="Form.ChangeReason" /></label></div>
+                </div><button class="btn btn-primary mt-3" type="submit">Save</button><button class="btn btn-secondary mt-3 ms-2" type="button" @onclick="Cancel">Cancel</button></fieldset>
+            </EditForm>
+        </div></section>
+    }
+    @if (Expiring != null)
+    {
+        <section class="card mt-3"><div class="card-body">
+            <h2 class="h4">Expire @Expiring.ProgramCode</h2>
+            <p>Stops future program availability; does not cancel a policy or change existing claims. Blank date means Expire Now.</p>
+            <label>Exclusive expiration UTC <input class="form-control" type="datetime-local" @bind="ExpireDate" /></label>
+            <label>Change Reason <textarea class="form-control" maxlength="1000" @bind="ExpireReason"></textarea></label>
+            <button class="btn btn-warning" disabled="@Busy" @onclick="ExpireAsync">Confirm Expiration</button>
+            <button class="btn btn-secondary" disabled="@Busy" @onclick="Cancel">Cancel</button>
+        </div></section>
+    }
+    <HistoryPanel Items="History" Page="HistoryPage" Total="HistoryTotal" Busy="Busy" Previous="HistoryPrevious" Next="HistoryNext" Close="CloseHistory" />
+</div>
+
+@code {
+    private RulesPage<CoverageProgram>? List;
+    private string Search = "";
+    private RuleStatus Filter = RuleStatus.All;
+    private int Page = 1;
+    private bool Busy;
+    private string? Error;
+    private ProgramInput? Form;
+    private long EditingId;
+    private Guid Token;
+    private Guid Operation;
+    private CoverageProgram? Expiring;
+    private DateTime? ExpireDate;
+    private string ExpireReason = "";
+    private IReadOnlyList<RuleHistoryRecord> History = [];
+    private long HistoryId;
+    private int HistoryPage = 1, HistoryTotal;
+    protected override Task OnInitializedAsync() => LoadAsync();
+    private Task LoadAsync() => Run(async () => List = await Rules.ProgramsAsync(Search, Filter, Page));
+    private async Task SearchAsync() { Page = 1; await LoadAsync(); }
+    private async Task Previous() { Page--; await LoadAsync(); }
+    private async Task Next() { Page++; await LoadAsync(); }
+    private void Create() { Cancel(); Form = new(); Operation = Guid.NewGuid(); }
+    private void Edit(CoverageProgram p)
+    {
+        Cancel(); EditingId = p.CoverageProgramId; Token = p.ConcurrencyToken; Operation = Guid.NewGuid();
+        Form = new() { ProgramCode = p.ProgramCode, Name = p.Name, Description = p.Description, Jurisdiction = p.Jurisdiction,
+            VehicleUse = p.VehicleUse, IsTlc = p.IsTlc, SupportsSplitLimits = p.SupportsSplitLimits,
+            SupportsCombinedSingleLimits = p.SupportsCombinedSingleLimits, SupportsNyPip = p.SupportsNyPip,
+            SupportsTlcApip = p.SupportsTlcApip, SupportsObel = p.SupportsObel,
+            EffectiveDate = p.EffectiveDate.UtcDateTime, ExpirationDate = p.ExpirationDate?.UtcDateTime };
+    }
+    private Task SaveAsync() => Run(async () =>
+    {
+        await Rules.SaveProgramAsync(Form!, Operation, EditingId, Token);
+        Cancel(); List = await Rules.ProgramsAsync(Search, Filter, Page);
+    });
+    private void ShowExpire(CoverageProgram p) { Cancel(); Expiring = p; Operation = Guid.NewGuid(); }
+    private Task ExpireAsync() => Run(async () =>
+    {
+        await Rules.ExpireProgramAsync(Expiring!.CoverageProgramId, Expiring.ConcurrencyToken, Operation,
+            ExpireDate.HasValue ? ClaimsRulesService.Utc(ExpireDate.Value) : null, ExpireReason);
+        Cancel(); List = await Rules.ProgramsAsync(Search, Filter, Page);
+    });
+    private void Cancel() { Form = null; Expiring = null; EditingId = 0; ExpireDate = null; ExpireReason = ""; }
+    private Task HistoryAsync(long id) { HistoryId = id; HistoryPage = 1; return LoadHistory(); }
+    private Task LoadHistory() => Run(async () => { var result = await Rules.ProgramHistoryAsync(HistoryId, HistoryPage); History = result.Items; HistoryTotal = result.Total; });
+    private async Task HistoryPrevious() { HistoryPage--; await LoadHistory(); }
+    private async Task HistoryNext() { HistoryPage++; await LoadHistory(); }
+    private void CloseHistory() { History = []; }
+    private async Task Run(Func<Task> action)
+    {
+        if (Busy) return;
+        Busy = true; Error = null;
+        try { await action(); }
+        catch (Exception ex) { Logger.LogError(ex, "Coverage Programs operation failed"); Error = ex is ClaimsRulesException or UnauthorizedAccessException ? ex.Message : "Unable to complete the operation. Contact support; no successful result is assumed."; }
+        finally { Busy = false; }
+    }
+}

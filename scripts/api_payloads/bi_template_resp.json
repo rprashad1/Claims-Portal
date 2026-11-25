@@ -1,0 +1,9 @@
+﻿{
+    "templateId":  2,
+    "name":  "Bodily Injury Template",
+    "claimType":  "BI",
+    "description":  "Bodily Injury workflow",
+    "isActive":  true,
+    "createdBy":  "",
+    "createdAt":  "2026-07-24T16:14:03.6671498Z"
+}

@@ -1,0 +1,13 @@
+﻿{
+    "stepId":  4,
+    "versionId":  3,
+    "stepKey":  "ScheduleInspection",
+    "name":  "Schedule Inspection",
+    "stepOrder":  2,
+    "responsibleRole":  "ClaimsUser",
+    "required":  true,
+    "autoComplete":  false,
+    "slaDays":  null,
+    "blockClosure":  false,
+    "statusTrigger":  null
+}

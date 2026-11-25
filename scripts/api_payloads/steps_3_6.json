@@ -1,0 +1,13 @@
+﻿{
+    "stepId":  8,
+    "versionId":  3,
+    "stepKey":  "AuthorizeRepairs",
+    "name":  "Authorize Repairs",
+    "stepOrder":  6,
+    "responsibleRole":  "ClaimsUser",
+    "required":  true,
+    "autoComplete":  false,
+    "slaDays":  null,
+    "blockClosure":  false,
+    "statusTrigger":  null
+}

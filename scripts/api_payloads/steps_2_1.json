@@ -1,0 +1,13 @@
+﻿{
+    "stepId":  11,
+    "versionId":  2,
+    "stepKey":  "VerifyCoverage",
+    "name":  "Verify Coverage",
+    "stepOrder":  1,
+    "responsibleRole":  "ClaimsUser",
+    "required":  true,
+    "autoComplete":  false,
+    "slaDays":  null,
+    "blockClosure":  false,
+    "statusTrigger":  null
+}

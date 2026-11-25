@@ -38,6 +38,24 @@ namespace ClaimsPortal.Data
         public DbSet<ClaimsPortal.Models.User> Users { get; set; }
         public DbSet<ClaimsPortal.Models.Role> UserRoles { get; set; }
         public DbSet<ClaimsPortal.Models.AssignmentGroup> AssignmentGroups { get; set; }
+        // Payment module
+        public DbSet<PaymentCategory> PaymentCategories { get; set; }
+        public DbSet<PaymentReason> PaymentReasons { get; set; }
+        public DbSet<PaymentBreakdown> PaymentBreakdowns { get; set; }
+        public DbSet<Payee> Payees { get; set; }
+        public DbSet<Reserve> Reserves { get; set; }
+        public DbSet<ReserveHistory> ReserveHistory { get; set; }
+        public DbSet<Payment> Payments { get; set; }
+        public DbSet<PaymentDetail> PaymentDetails { get; set; }
+        public DbSet<PaymentAudit> PaymentAudit { get; set; }
+        // Workflow engine tables
+        public DbSet<WorkflowTemplate> WorkflowTemplates { get; set; }
+        public DbSet<WorkflowVersion> WorkflowVersions { get; set; }
+        public DbSet<WorkflowStep> WorkflowSteps { get; set; }
+        public DbSet<WorkflowInstance> WorkflowInstances { get; set; }
+        public DbSet<WorkflowStepInstance> WorkflowStepInstances { get; set; }
+        public DbSet<CoverageDecision> CoverageDecisions { get; set; }
+        public DbSet<WorkflowAudit> WorkflowAudits { get; set; }
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -208,6 +226,71 @@ namespace ClaimsPortal.Data
             modelBuilder.Entity<ClaimsPortal.Models.User>()
                 .Property(u => u.IndemnityPayment)
                 .HasPrecision(18, 2);
+
+            // Payment module mappings
+            modelBuilder.Entity<PaymentCategory>().ToTable("PaymentCategories");
+            modelBuilder.Entity<PaymentReason>().ToTable("PaymentReasons");
+            modelBuilder.Entity<PaymentBreakdown>().ToTable("PaymentBreakdowns");
+            modelBuilder.Entity<Payee>().ToTable("Payees");
+            modelBuilder.Entity<Reserve>().ToTable("Reserves");
+            modelBuilder.Entity<ReserveHistory>().ToTable("ReserveHistory");
+            modelBuilder.Entity<Payment>().ToTable("Payments");
+            modelBuilder.Entity<PaymentDetail>().ToTable("PaymentDetails");
+            modelBuilder.Entity<PaymentAudit>().ToTable("PaymentAudit");
+
+            modelBuilder.Entity<PaymentCategory>().HasKey(p => p.CategoryId);
+            modelBuilder.Entity<PaymentReason>().HasKey(p => p.ReasonId);
+            modelBuilder.Entity<PaymentBreakdown>().HasKey(p => p.BreakdownId);
+            modelBuilder.Entity<Payee>().HasKey(p => p.PayeeId);
+            modelBuilder.Entity<Reserve>().HasKey(r => r.ReserveId);
+            modelBuilder.Entity<ReserveHistory>().HasKey(rh => rh.ReserveHistoryId);
+            modelBuilder.Entity<Payment>().HasKey(p => p.PaymentId);
+            modelBuilder.Entity<PaymentDetail>().HasKey(d => d.PaymentDetailId);
+            modelBuilder.Entity<PaymentAudit>().HasKey(a => a.PaymentAuditId);
+
+            modelBuilder.Entity<Reserve>().Property(r => r.Amount).HasPrecision(18, 2);
+            modelBuilder.Entity<Reserve>().Property(r => r.Available).HasPrecision(18, 2);
+            modelBuilder.Entity<Payment>().Property(p => p.Amount).HasPrecision(18, 2);
+            modelBuilder.Entity<Payment>().Property(p => p.CheckAmount).HasPrecision(18, 2);
+            modelBuilder.Entity<PaymentDetail>().Property(d => d.Amount).HasPrecision(18, 2);
+            // ReserveHistory monetary fields
+            modelBuilder.Entity<ReserveHistory>()
+                .Property(rh => rh.Amount)
+                .HasPrecision(18, 2);
+
+            modelBuilder.Entity<ReserveHistory>()
+                .Property(rh => rh.BalanceAfter)
+                .HasPrecision(18, 2);
+            modelBuilder.Entity<ReserveHistory>()
+                .Property(rh => rh.BeginningOutstandingReserve)
+                .HasPrecision(18, 2);
+            modelBuilder.Entity<ReserveHistory>()
+                .Property(rh => rh.ReserveChangeAmount)
+                .HasPrecision(18, 2);
+            modelBuilder.Entity<ReserveHistory>()
+                .Property(rh => rh.PaidAmount)
+                .HasPrecision(18, 2);
+            modelBuilder.Entity<ReserveHistory>()
+                .HasIndex(rh => rh.ReferenceId)
+                .IsUnique()
+                .HasFilter("[ChangeType] = N'PaymentIssued' AND [ReferenceId] IS NOT NULL");
+
+            // Workflow engine mappings
+            modelBuilder.Entity<WorkflowTemplate>().ToTable("WorkflowTemplates");
+            modelBuilder.Entity<WorkflowVersion>().ToTable("WorkflowVersions");
+            modelBuilder.Entity<WorkflowStep>().ToTable("WorkflowSteps");
+            modelBuilder.Entity<WorkflowInstance>().ToTable("WorkflowInstances");
+            modelBuilder.Entity<WorkflowStepInstance>().ToTable("WorkflowStepInstances");
+            modelBuilder.Entity<CoverageDecision>().ToTable("CoverageDecisions");
+            modelBuilder.Entity<WorkflowAudit>().ToTable("WorkflowAudits");
+
+            modelBuilder.Entity<WorkflowTemplate>().HasKey(w => w.TemplateId);
+            modelBuilder.Entity<WorkflowVersion>().HasKey(w => w.VersionId);
+            modelBuilder.Entity<WorkflowStep>().HasKey(s => s.StepId);
+            modelBuilder.Entity<WorkflowInstance>().HasKey(i => i.InstanceId);
+            modelBuilder.Entity<WorkflowStepInstance>().HasKey(si => si.StepInstanceId);
+            modelBuilder.Entity<CoverageDecision>().HasKey(c => c.CoverageDecisionId);
+            modelBuilder.Entity<WorkflowAudit>().HasKey(a => a.AuditId);
         }
     }
 
@@ -733,5 +816,221 @@ namespace ClaimsPortal.Data
         public string? CreatedBy { get; set; }
         public DateTime? ModifiedDate { get; set; }
         public string? ModifiedBy { get; set; }
+    }
+    
+    // Payment module entities
+    public class PaymentCategory
+    {
+        public int CategoryId { get; set; }
+        public string CategoryCode { get; set; } = string.Empty;
+        public string CategoryName { get; set; } = string.Empty;
+        public string? Description { get; set; }
+        public bool IsActive { get; set; } = true;
+    }
+
+    public class PaymentReason
+    {
+        public long ReasonId { get; set; }
+        public int CategoryId { get; set; }
+        public string ReasonCode { get; set; } = string.Empty;
+        public string ReasonName { get; set; } = string.Empty;
+        public string? Description { get; set; }
+        public bool IsActive { get; set; } = true;
+        public string? CreatedBy { get; set; }
+        public DateTimeOffset CreatedOn { get; set; } = DateTimeOffset.UtcNow;
+    }
+
+    public class PaymentBreakdown
+    {
+        public long BreakdownId { get; set; }
+        public long ReasonId { get; set; }
+        public string BreakdownCode { get; set; } = string.Empty;
+        public string BreakdownName { get; set; } = string.Empty;
+        public string? Description { get; set; }
+        public bool IsActive { get; set; } = true;
+        public string? CreatedBy { get; set; }
+        public DateTimeOffset CreatedOn { get; set; } = DateTimeOffset.UtcNow;
+    }
+
+    public class Payee
+    {
+        public long PayeeId { get; set; }
+        public string? EntityType { get; set; }
+        public long? EntityId { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public string? Address { get; set; }
+        public string? Telephone { get; set; }
+        public bool IsActive { get; set; } = true;
+        public string? CreatedBy { get; set; }
+        public DateTimeOffset CreatedOn { get; set; } = DateTimeOffset.UtcNow;
+    }
+
+    public class Reserve
+    {
+        public long ReserveId { get; set; }
+        public string? ClaimNumber { get; set; }
+        public long? SubClaimId { get; set; }
+        public int CategoryId { get; set; }
+        public decimal Amount { get; set; }
+        public decimal Available { get; set; }
+        public string? Currency { get; set; }
+        public string? CreatedBy { get; set; }
+        public DateTimeOffset CreatedOn { get; set; } = DateTimeOffset.UtcNow;
+        public bool IsActive { get; set; } = true;
+    }
+
+    public class ReserveHistory
+    {
+        public long ReserveHistoryId { get; set; }
+        public long ReserveId { get; set; }
+        public string ChangeType { get; set; } = string.Empty;
+        public decimal Amount { get; set; }
+        public decimal? BeginningOutstandingReserve { get; set; }
+        public decimal? ReserveChangeAmount { get; set; }
+        public decimal? PaidAmount { get; set; }
+        public decimal BalanceAfter { get; set; }
+        public long? ReferenceId { get; set; }
+        public string? Notes { get; set; }
+        public string? CreatedBy { get; set; }
+        public DateTimeOffset CreatedOn { get; set; } = DateTimeOffset.UtcNow;
+    }
+
+    public class Payment
+    {
+        public long PaymentId { get; set; }
+        public string? ClaimNumber { get; set; }
+        public long? SubClaimId { get; set; }
+        public int CategoryId { get; set; }
+        public long? ReasonId { get; set; }
+        public DateTime? DateOfServiceFrom { get; set; }
+        public DateTime? DateOfServiceTo { get; set; }
+        public string? InvoiceNumber { get; set; }
+        public bool Is1099 { get; set; } = true;
+        public decimal Amount { get; set; }
+        public decimal? CheckAmount { get; set; }
+        public bool IsBodyShopPayment { get; set; } = false;
+        public string? PaymentMethod { get; set; }
+        public decimal? PartsAmount { get; set; }
+        public decimal? LaborAmount { get; set; }
+        public decimal? ServiceAmount { get; set; }
+        public string? CheckNumber { get; set; }
+        public string? BankNumber { get; set; }
+        public string? CheckDetails { get; set; }
+        public long? PayeeId { get; set; }
+        public string? PayeeName { get; set; }
+        public string? PayeeAddress { get; set; }
+        public long? Payee2Id { get; set; }
+        public string? Payee2Name { get; set; }
+        public string? Payee2Address { get; set; }
+        public long? MailToId { get; set; }
+        public string? MailToName { get; set; }
+        public string? MailToAddress { get; set; }
+        public string Status { get; set; } = "Draft";
+        public string? CreatedBy { get; set; }
+        public DateTimeOffset CreatedOn { get; set; } = DateTimeOffset.UtcNow;
+        public string? ModifiedBy { get; set; }
+        public DateTimeOffset? ModifiedOn { get; set; }
+        public long? LinkedPaymentId { get; set; }
+    }
+
+    public class PaymentDetail
+    {
+        public long PaymentDetailId { get; set; }
+        public long PaymentId { get; set; }
+        public long? BreakdownId { get; set; }
+        public decimal Amount { get; set; }
+        public string? Notes { get; set; }
+    }
+
+    public class PaymentAudit
+    {
+        public long PaymentAuditId { get; set; }
+        public long? PaymentId { get; set; }
+        public string Action { get; set; } = string.Empty;
+        public string? OldValues { get; set; }
+        public string? NewValues { get; set; }
+        public string? PerformedBy { get; set; }
+        public DateTimeOffset PerformedOn { get; set; } = DateTimeOffset.UtcNow;
+    }
+
+    // Workflow engine entities
+    public class WorkflowTemplate
+    {
+        public long TemplateId { get; set; }
+        public string Name { get; set; } = string.Empty;
+        public string ClaimType { get; set; } = string.Empty; // BI, PD, PIP, etc.
+        public string Description { get; set; } = string.Empty;
+        public bool IsActive { get; set; } = true;
+        public string CreatedBy { get; set; } = string.Empty;
+        public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    }
+
+    public class WorkflowVersion
+    {
+        public long VersionId { get; set; }
+        public long TemplateId { get; set; }
+        public int VersionNumber { get; set; }
+        public string Notes { get; set; } = string.Empty;
+        public DateTime EffectiveDate { get; set; } = DateTime.UtcNow;
+        public bool IsActive { get; set; } = true;
+    }
+
+    public class WorkflowStep
+    {
+        public long StepId { get; set; }
+        public long VersionId { get; set; }
+        public string StepKey { get; set; } = string.Empty; // Unique business id
+        public string Name { get; set; } = string.Empty;
+        public int StepOrder { get; set; }
+        public string ResponsibleRole { get; set; } = string.Empty; // Adjuster/Supervisor
+        public bool Required { get; set; } = true;
+        public bool AutoComplete { get; set; } = false;
+        public int? SlaDays { get; set; }
+        public bool BlockClosure { get; set; } = true;
+        public string? StatusTrigger { get; set; }
+    }
+
+    public class WorkflowInstance
+    {
+        public long InstanceId { get; set; }
+        public long VersionId { get; set; }
+        public string ClaimNumber { get; set; } = string.Empty;
+        public long? SubClaimId { get; set; }
+        public string Status { get; set; } = "Created";
+        public DateTime StartedAt { get; set; } = DateTime.UtcNow;
+        public DateTime? CompletedAt { get; set; }
+    }
+
+    public class WorkflowStepInstance
+    {
+        public long StepInstanceId { get; set; }
+        public long InstanceId { get; set; }
+        public long StepId { get; set; }
+        public string State { get; set; } = "NotStarted"; // NotStarted, InProgress, Waiting, Completed, Bypassed, Rejected
+        public string? AssignedTo { get; set; }
+        public DateTime? StartedAt { get; set; }
+        public DateTime? CompletedAt { get; set; }
+        public DateTime? DueAt { get; set; }
+    }
+
+    public class CoverageDecision
+    {
+        public long CoverageDecisionId { get; set; }
+        public long InstanceId { get; set; }
+        public string Decision { get; set; } = string.Empty; // Approved, Denied, Pending
+        public string? Reason { get; set; }
+        public string PerformedBy { get; set; } = string.Empty;
+        public DateTime PerformedAt { get; set; } = DateTime.UtcNow;
+    }
+
+    public class WorkflowAudit
+    {
+        public long AuditId { get; set; }
+        public string UserId { get; set; } = string.Empty;
+        public DateTime Timestamp { get; set; } = DateTime.UtcNow;
+        public string Action { get; set; } = string.Empty;
+        public string? OldValue { get; set; }
+        public string? NewValue { get; set; }
+        public string? Reason { get; set; }
     }
 }

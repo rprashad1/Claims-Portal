@@ -1,7 +1,9 @@
 using ClaimsPortal.Data;
 using ClaimsPortal.Models;
 using ClaimsPortal.Services;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -17,7 +19,11 @@ namespace ClaimsPortal.Tests
                 .Options;
 
             using var context = new ClaimsPortalDbContext(options);
-            var service = new DatabaseClaimService(context);
+            var serviceProvider = new ServiceCollection().BuildServiceProvider();
+            var service = new DatabaseClaimService(
+                context,
+                serviceProvider.GetRequiredService<IServiceScopeFactory>(),
+                NullLogger<DatabaseClaimService>.Instance);
 
             // Prepare claim with a vehicle and a passenger linked by VIN
             var vehicle = new ThirdParty

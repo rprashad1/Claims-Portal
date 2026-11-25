@@ -1,0 +1,9 @@
+﻿{
+    "templateId":  4,
+    "name":  "PIP Template",
+    "claimType":  "PIP",
+    "description":  "PIP workflow",
+    "isActive":  true,
+    "createdBy":  "",
+    "createdAt":  "2026-07-24T16:14:11.9323488Z"
+}

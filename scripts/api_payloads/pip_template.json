@@ -1,0 +1,6 @@
+{
+  "name": "PIP Template",
+  "claimType": "PIP",
+  "description": "PIP workflow",
+  "isActive": true
+}

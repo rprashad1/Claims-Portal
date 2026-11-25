@@ -1,0 +1,13 @@
+﻿{
+    "stepId":  12,
+    "versionId":  2,
+    "stepKey":  "LiabilityReview",
+    "name":  "Liability Review",
+    "stepOrder":  2,
+    "responsibleRole":  "ClaimsUser",
+    "required":  true,
+    "autoComplete":  false,
+    "slaDays":  null,
+    "blockClosure":  false,
+    "statusTrigger":  null
+}

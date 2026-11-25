@@ -1,0 +1,45 @@
+@baseUrl = https://localhost:7271
+@claimNumber = CLM-000001
+@subClaimId = 1
+@categoryId = 1
+@paymentId = 1
+
+### Create a pending payment without reserve or paid impact
+POST {{baseUrl}}/api/payments
+Content-Type: application/json
+
+{
+  "claimNumber": "{{claimNumber}}",
+  "subClaimId": {{subClaimId}},
+  "categoryId": {{categoryId}},
+  "amount": 250.00,
+  "checkAmount": 250.00,
+  "paymentMethod": "Check",
+  "checkDetails": "Repair invoice",
+  "payeeName": "Example Repair Shop",
+  "createdBy": "claims-adjuster"
+}
+
+### Approve a pending payment without financial impact
+POST {{baseUrl}}/api/payments/{{paymentId}}/approve
+Content-Type: application/json
+
+{
+  "createdBy": "claims-supervisor"
+}
+
+### Issue an approved payment
+POST {{baseUrl}}/api/payments/{{paymentId}}/issue
+Content-Type: application/json
+
+{
+  "createdBy": "claims-adjuster"
+}
+
+### Reissue is rejected with a conflict
+POST {{baseUrl}}/api/payments/{{paymentId}}/issue
+Content-Type: application/json
+
+{
+  "createdBy": "claims-adjuster"
+}

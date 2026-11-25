@@ -1,0 +1,42 @@
+@page "/workflow"
+@inject System.Net.Http.HttpClient Http
+
+<h1>Workflow Dashboard</h1>
+
+<button class="btn btn-primary" @onclick="Load">Refresh</button>
+<a class="btn btn-secondary" href="/workflow/editor">Open Workflow Editor</a>
+
+@if (dashboard == null)
+{
+    <p><em>Loading...</em></p>
+}
+else
+{
+    <h3>Instances by Status</h3>
+    <table class="table table-sm">
+        <thead><tr><th>Status</th><th>Count</th></tr></thead>
+        <tbody>
+            @foreach (var row in dashboard.byStatus)
+            {
+                <tr><td>@row.Status</td><td>@row.Count</td></tr>
+            }
+        </tbody>
+    </table>
+
+    <p><strong>Awaiting Coverage:</strong> @dashboard.awaitingCoverageCount</p>
+}
+
+@code {
+    private dynamic? dashboard;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Load();
+    }
+
+    private async Task Load()
+    {
+        dashboard = await Http.GetFromJsonAsync<dynamic>("/api/workflow/dashboard");
+        StateHasChanged();
+    }
+}

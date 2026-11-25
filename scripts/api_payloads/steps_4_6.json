@@ -1,0 +1,13 @@
+﻿{
+    "stepId":  24,
+    "versionId":  4,
+    "stepKey":  "Closure",
+    "name":  "Closure",
+    "stepOrder":  6,
+    "responsibleRole":  "ClaimsUser",
+    "required":  true,
+    "autoComplete":  false,
+    "slaDays":  null,
+    "blockClosure":  false,
+    "statusTrigger":  null
+}

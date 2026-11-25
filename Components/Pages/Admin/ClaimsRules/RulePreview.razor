@@ -1,0 +1,80 @@
+@page "/admin/claims-rules/rule-test"
+@page "/admin/claims-rules/rule-preview"
+@rendermode InteractiveServer
+@attribute [Authorize(Policy = ClaimsRulesPolicies.View)]
+@inject RuleResolutionService Resolver
+@inject NavigationManager Navigation
+@inject ILogger<RulePreview> Logger
+
+<PageTitle>Rule Test / Preview</PageTitle>
+<div class="container-fluid py-4">
+    <h1>@(TestMode ? "Rule Test" : "Rule Preview")</h1>
+    <AuthorizeView Policy="@ClaimsRulesPolicies.View"><p class="text-muted">Claims Rules Windows account: @context.User.Identity?.Name</p></AuthorizeView>
+    <p class="alert alert-info">Synthetic inputs only. This page never creates features or establishes real policy coverage. It evaluates current rule versions, not historical approved releases.</p>
+    <a href="/admin/claims-rules/rule-test">Rule Test</a> | <a href="/admin/claims-rules/rule-preview">Expected Features Preview</a>
+    @if (Error != null) { <div class="alert alert-danger" role="alert">@Error</div> }
+    <div class="card card-body">
+        <ProgramSelect @bind-Value="ProgramId" Disabled="Busy" />
+        <div class="row g-3">
+            <div class="col-md-4"><label>Evaluation date UTC <input class="form-control" type="datetime-local" @bind="EvaluationDate" /></label></div>
+            <div class="col-md-4"><label>Party Type <select class="form-select" @bind="Party">@foreach (var p in Enum.GetValues<PartyType>()) { <option value="@p">@p</option> }</select></label></div>
+            <div class="col-md-4"><label>Physical Cause <select class="form-select" @bind="Cause">@foreach (var c in Enum.GetValues<PhysicalDamageCause>()) { <option value="@c">@c</option> }</select></label></div>
+            <div class="col-md-4"><label>Injury <InputSelect class="form-select" @bind-Value="Injury"><option value="">Unknown</option><option value="true">Yes</option><option value="false">No</option></InputSelect></label></div>
+            <div class="col-md-4"><label>Property Damage <InputSelect class="form-select" @bind-Value="PropertyDamage"><option value="">Unknown</option><option value="true">Yes</option><option value="false">No</option></InputSelect></label></div>
+            <div class="col-md-4"><label>Vehicle Damage <InputSelect class="form-select" @bind-Value="VehicleDamage"><option value="">Unknown</option><option value="true">Yes</option><option value="false">No</option></InputSelect></label></div>
+            <div class="col-md-4"><label>Hypothetical Collision Coverage <InputSelect class="form-select" @bind-Value="Collision"><option value="">Unknown</option><option value="true">Present</option><option value="false">Absent</option></InputSelect></label></div>
+            <div class="col-md-4"><label>Hypothetical Comprehensive Coverage <InputSelect class="form-select" @bind-Value="Comprehensive"><option value="">Unknown</option><option value="true">Present</option><option value="false">Absent</option></InputSelect></label></div>
+            @if (TestMode) { <div class="col-md-4"><label>Expected features (comma-separated codes) <input class="form-control" @bind="Expected" placeholder="PIP, BI" maxlength="100" /></label></div> }
+        </div>
+        <button class="btn btn-primary mt-3" disabled="@Busy" @onclick="Evaluate">@(TestMode ? "Run Rule Test" : "Preview Expected Features")</button>
+    </div>
+    @if (Busy) { <p role="status">Evaluating...</p> }
+    @if (Result != null)
+    {
+        <section class="card mt-3"><div class="card-body">
+            <h2 class="h4">Expected Features: @string.Join(", ", Result.ExpectedFeatures)</h2>
+            <p>@Result.ProgramCode - @Result.EvaluationDate.ToString("u")</p>
+            @if (TestPassed.HasValue) { <p class="@(TestPassed.Value ? "text-success" : "text-danger")">@(TestPassed.Value ? "PASS: exact output set matches." : "FAIL: output set differs or review is required.")</p> }
+            @if (Result.ExpectedFeatures.Count == 0) { <p>No matching expected features.</p> }
+            @foreach (var reason in Result.ReviewReasons) { <p class="text-warning">@reason</p> }
+            <table class="table"><thead><tr><th>Matched Rule</th><th>Version</th><th>Priority</th><th>Feature</th></tr></thead>
+                <tbody>@foreach (var m in Result.Matches) { <tr><td>@m.RuleCode (#@m.RuleId)</td><td>@m.RuleVersion</td><td>@m.Priority</td><td>@m.FeatureType</td></tr> }</tbody>
+            </table><p>@Result.Notice</p>
+        </div></section>
+    }
+</div>
+
+@code {
+    private bool TestMode => Navigation.Uri.Split('?', '#')[0].EndsWith("/rule-test", StringComparison.OrdinalIgnoreCase);
+    private long ProgramId;
+    private PartyType Party = PartyType.InsuredPassenger;
+    private DateTime EvaluationDate = DateTime.UtcNow;
+    private bool? Injury, PropertyDamage, VehicleDamage, Collision, Comprehensive;
+    private PhysicalDamageCause Cause = PhysicalDamageCause.Unknown;
+    private string Expected = "PIP, BI";
+    private RuleResolution? Result;
+    private bool? TestPassed;
+    private bool Busy;
+    private string? Error;
+    private async Task Evaluate()
+    {
+        if (Busy) return;
+        Busy = true; Error = null; Result = null; TestPassed = null;
+        try
+        {
+            var expected = new HashSet<FeatureType>();
+            if (TestMode)
+                foreach (var item in Expected.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (!Enum.TryParse<FeatureType>(item, true, out var feature) || !Enum.IsDefined(feature))
+                        throw new ClaimsRulesException("Expected codes must be PIP, BI, PD, Collision or Comprehensive.");
+                    expected.Add(feature);
+                }
+            Result = await Resolver.PreviewAsync(new(ProgramId, ClaimsRulesService.Utc(EvaluationDate), Party,
+                Injury, PropertyDamage, VehicleDamage, Cause, Collision, Comprehensive));
+            if (TestMode) TestPassed = !Result.ReviewRequired && expected.SetEquals(Result.ExpectedFeatures);
+        }
+        catch (Exception ex) { Logger.LogError(ex, "Rule preview failed"); Error = ex is ClaimsRulesException or UnauthorizedAccessException ? ex.Message : "Rule evaluation failed. No successful empty preview is assumed."; }
+        finally { Busy = false; }
+    }
+}

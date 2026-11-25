@@ -391,7 +391,7 @@
                 IsCloseOperation = IsCloseOperation,
                 Reason = SelectedReason,
                 Remarks = Remarks,
-                AffectedSubClaimIds = SelectedSubClaims.Select(s => s.Id).ToList()
+                AffectedSubClaimIds = SelectedSubClaims.Select(s => s.SubClaimId).ToList()
             };
 
             foreach (var subClaim in SelectedSubClaims)
@@ -400,7 +400,7 @@
                 {
                     // Close the feature
                     await DatabaseClaimService.CloseSubClaimWithDetailsAsync(
-                        subClaim.Id,
+                        subClaim.SubClaimId,
                         SelectedReason,
                         Remarks,
                         "current_user" // TODO: Get actual user
@@ -420,7 +420,7 @@
                     else if (ReserveOption == "previous")
                     {
                         // Get previous reserves from audit trail
-                        var previousReserves = await DatabaseClaimService.GetPreviousReservesAsync(subClaim.Id);
+                        var previousReserves = await DatabaseClaimService.GetPreviousReservesAsync(subClaim.SubClaimId);
                         expenseReserve = previousReserves.ExpenseReserve;
                         indemnityReserve = previousReserves.IndemnityReserve;
                     }
@@ -428,7 +428,7 @@
 
                     // Reopen the feature
                     await DatabaseClaimService.ReopenSubClaimWithDetailsAsync(
-                        subClaim.Id,
+                        subClaim.SubClaimId,
                         SelectedReason,
                         Remarks,
                         expenseReserve,
@@ -491,6 +491,6 @@
         public bool IsCloseOperation { get; set; }
         public string Reason { get; set; } = "";
         public string Remarks { get; set; } = "";
-        public List<int> AffectedSubClaimIds { get; set; } = [];
+        public List<long> AffectedSubClaimIds { get; set; } = [];
     }
 }

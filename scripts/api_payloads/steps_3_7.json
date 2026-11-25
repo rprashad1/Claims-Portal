@@ -1,0 +1,13 @@
+﻿{
+    "stepId":  9,
+    "versionId":  3,
+    "stepKey":  "IssuePayment",
+    "name":  "Issue Payment",
+    "stepOrder":  7,
+    "responsibleRole":  "ClaimsUser",
+    "required":  true,
+    "autoComplete":  false,
+    "slaDays":  null,
+    "blockClosure":  false,
+    "statusTrigger":  null
+}

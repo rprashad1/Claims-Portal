@@ -1,4 +1,5 @@
 @using ClaimsPortal.Models
+@using ClaimsPortal.Components.Modals
 @rendermode InteractiveServer
 
 <div class="card">
@@ -44,18 +45,19 @@
         <h6 class="mb-3">Financial Breakdown by Feature</h6>
         <div class="table-responsive">
             <table class="table table-sm table-hover">
-                <thead class="table-light">
-                    <tr>
-                        <th>Feature</th>
-                        <th>Coverage - Claimant</th>
-                        <th>Loss Reserve</th>
-                        <th>Expense Reserve</th>
-                        <th>Total Reserve</th>
-                        <th>Loss Paid</th>
-                        <th>Expense Paid</th>
-                        <th>Total Paid</th>
-                    </tr>
-                </thead>
+                        <thead class="table-light">
+                            <tr>
+                                <th>Feature</th>
+                                <th>Coverage - Claimant</th>
+                                <th>Loss Reserve</th>
+                                <th>Expense Reserve</th>
+                                <th>Total Reserve</th>
+                                <th>Loss Paid</th>
+                                <th>Expense Paid</th>
+                                <th>Total Paid</th>
+                                <th>Actions</th>
+                            </tr>
+                        </thead>
                 <tbody>
                     @foreach (var subClaim in SubClaims)
                     {
@@ -69,6 +71,11 @@
                             <td>$0.00</td>
                             <td>$0.00</td>
                             <td>$0.00</td>
+                            <td>
+                                <button class="btn btn-sm btn-primary" @onclick="() => OpenPaymentModal(subClaim)">
+                                    <i class="bi bi-cash-stack"></i> Create Payment
+                                </button>
+                            </td>
                         </tr>
                     }
                 </tbody>
@@ -90,15 +97,36 @@
 
 @code {
     [Parameter]
-    public List<SubClaim> SubClaims { get; set; } = [];
+    public List<SubClaim> SubClaims { get; set; } = new();
+
+    [Parameter]
+    public string? ClaimNumber { get; set; }
 
     private decimal TotalReserves => SubClaims.Sum(s => s.ExpenseReserve + s.IndemnityReserve);
     private decimal LossReserves => SubClaims.Sum(s => s.IndemnityReserve);
     private decimal ExpenseReserves => SubClaims.Sum(s => s.ExpenseReserve);
     private decimal TotalPaid => 0; // Placeholder for actual paid amounts
 
+    private bool IsPaymentModalVisible { get; set; }
+    private long? SelectedSubClaimId { get; set; }
+
+    void OpenPaymentModal(SubClaim sub)
+    {
+        SelectedSubClaimId = sub.SubClaimId;
+        IsPaymentModalVisible = true;
+    }
+
+    Task ClosePaymentModal(bool visible)
+    {
+        IsPaymentModalVisible = visible;
+        return Task.CompletedTask;
+    }
+
     protected override void OnParametersSet()
     {
         // Recalculate totals when SubClaims change
     }
 }
+
+@* Payment modal instance *@
+<PaymentModal Visible="@IsPaymentModalVisible" VisibleChanged="@(EventCallback.Factory.Create<bool>(this, ClosePaymentModal))" ClaimNumber="@ClaimNumber" SubClaimId="@SelectedSubClaimId" />

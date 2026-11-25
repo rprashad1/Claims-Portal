@@ -1,0 +1,6 @@
+{
+  "name": "Property Damage Template",
+  "claimType": "PD",
+  "description": "Property Damage workflow",
+  "isActive": true
+}

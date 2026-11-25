@@ -1,0 +1,709 @@
+@using ClaimsPortal.Models.Dto
+@inject HttpClient Http
+
+<div class="modal" tabindex="-1" style="display:@(Visible?"block":"none")">
+  <div class="modal-dialog modal-lg">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">Create Payment</h5>
+        <button type="button" class="btn-close" @onclick="Close"></button>
+      </div>
+      <div class="modal-body">
+        <!-- Section 1: Payment type, reason, breakdown, dates -->
+        <div class="mb-3">
+          @if (InitialCategoryId <= 0)
+          {
+            <label class="form-label">Payment Type</label>
+            <select class="form-select" value="@Model.CategoryId" @onchange="@(async e => { Model.CategoryId = int.TryParse(e?.Value?.ToString(), out var v) ? v : 0; await OnCategoryChanged(e); })">
+              <option value="0">-- select type --</option>
+              @foreach(var c in Categories) {
+                <option value="@c.CategoryId">@c.CategoryName</option>
+              }
+            </select>
+          }
+          else
+          {
+            <div class="small text-muted">Payment Type: @Categories.FirstOrDefault(x => x.CategoryId==Model.CategoryId)?.CategoryName</div>
+          }
+        </div>
+
+        <div class="row">
+          <div class="col-md-6 mb-2">
+            <label class="form-label">Reason</label>
+            <select class="form-select" value="@Model.ReasonId" @onchange="@(async e => { Model.ReasonId = long.TryParse(e?.Value?.ToString(), out var v) ? v : (long?)null; await OnReasonChanged(e); })">
+              <option value="">-- select --</option>
+              @foreach(var r in Reasons) {
+                <option value="@r.ReasonId">@r.ReasonName</option>
+              }
+            </select>
+          </div>
+          <div class="col-md-6 mb-2">
+            <label class="form-label">Invoice #</label>
+            <input class="form-control" @bind="Model.InvoiceNumber" />
+          </div>
+        </div>
+
+        <div class="row mb-2">
+          <div class="col-md-6">
+            <label class="form-label">Date of Service From</label>
+            <input class="form-control" type="date" @bind="Model.DateOfServiceFrom" />
+          </div>
+          <div class="col-md-6">
+            <label class="form-label">Date of Service To</label>
+            <input class="form-control" type="date" @bind="Model.DateOfServiceTo" />
+          </div>
+        </div>
+
+        <div class="form-check form-switch mb-3">
+          <input class="form-check-input" type="checkbox" id="is1099" @bind="Model.Is1099" />
+          <label class="form-check-label" for="is1099">Subject to 1099</label>
+        </div>
+
+        <!-- Payment style: Body Shop toggle (default No) -->
+        <div class="form-check form-switch mb-3">
+          <input class="form-check-input" type="checkbox" id="bodyShopToggle" checked="@Model.IsBodyShopPayment" @onchange="OnBodyShopToggled" />
+          <label class="form-check-label" for="bodyShopToggle">Body Shop Payment</label>
+        </div>
+
+        <!-- Breakdown lines (shown for body shop payments) -->
+        @if (Model.IsBodyShopPayment)
+        {
+        <div class="mb-3">
+          <label class="form-label">Breakdown lines</label>
+          <div>
+            @if (Breakdowns?.Any() ?? false)
+            {
+                <select class="form-select mb-2" @bind="SelectedBreakdownId">
+                    <option value="0">-- select breakdown --</option>
+                    @foreach(var b in Breakdowns)
+                    {
+                        <option value="@b.BreakdownId">@b.BreakdownName</option>
+                    }
+                </select>
+                <div class="input-group mb-2">
+                  <input class="form-control" type="number" step="0.01" @bind="NewBreakdownAmount" />
+                  <button class="btn btn-outline-primary" @onclick="AddBreakdownLine">Add</button>
+                </div>
+            }
+
+            <ul class="list-group">
+              @foreach(var d in Lines)
+              {
+                <li class="list-group-item d-flex justify-content-between align-items-center">
+                  <div>@d.Name</div>
+                  <div>@d.Amount.ToString("C")</div>
+                </li>
+              }
+            </ul>
+          </div>
+        </div>
+        }
+
+        <!-- Section 2: Check / payment amounts -->
+        <div class="mb-3">
+          <h6>Check / Payment Details</h6>
+          <div class="row">
+            @if (Model.IsBodyShopPayment)
+            {
+              <div class="col-md-3 mb-2">
+                <label class="form-label">Parts <span class="text-danger">*</span></label>
+                <input class="form-control" type="number" step="0.01" @bind="Model.PartsAmount" @bind:event="oninput" @bind:after="RecalcCheckAmount" />
+              </div>
+              <div class="col-md-3 mb-2">
+                <label class="form-label">Labor <span class="text-danger">*</span></label>
+                <input class="form-control" type="number" step="0.01" @bind="Model.LaborAmount" @bind:event="oninput" @bind:after="RecalcCheckAmount" />
+              </div>
+              <div class="col-md-3 mb-2">
+                <label class="form-label">Service</label>
+                <input class="form-control" type="number" step="0.01" @bind="Model.ServiceAmount" @bind:event="oninput" @bind:after="RecalcCheckAmount" />
+              </div>
+            }
+            <div class="col-md-3 mb-2">
+              <label class="form-label">Check Amount <span class="text-danger">*</span></label>
+              <input class="form-control" type="number" step="0.01" @bind="Model.CheckAmount" />
+            </div>
+          </div>
+
+          <div class="row">
+            <div class="col-md-4 mb-2">
+              <label class="form-label">Payment Method <span class="text-danger">*</span></label>
+              <select class="form-select" @bind="Model.PaymentMethod">
+                <option value="">-- select --</option>
+                <option value="FieldCheck">Field / Manual Check</option>
+                <option value="Check">Check</option>
+                <option value="ACH">ACH</option>
+              </select>
+            </div>
+            @if (Model.PaymentMethod == "FieldCheck")
+            {
+              <div class="col-md-4 mb-2">
+                <label class="form-label">Check # <span class="text-danger">*</span></label>
+                <input class="form-control" @bind="Model.CheckNumber" />
+              </div>
+            }
+            <div class="col-md-4 mb-2">
+              <label class="form-label">Bank #</label>
+              <input class="form-control" @bind="Model.BankNumber" />
+            </div>
+            <div class="col-md-4 mb-2">
+              <label class="form-label">Remarks <span class="text-danger">*</span></label>
+              <textarea class="form-control" rows="3" @bind="Model.CheckDetails"></textarea>
+            </div>
+          </div>
+        </div>
+
+        <!-- Section 3: Payee and MailTo selection / editable snapshot -->
+        <div class="mb-3">
+          <h6>Payee & Mail To</h6>
+
+          <div class="mb-2 d-flex justify-content-between align-items-center">
+            <div class="small text-muted">Select a Payee and a Mail To from the list below (you can edit snapshots after selection)</div>
+            <div class="d-flex gap-2">
+              <button class="btn btn-sm btn-outline-primary" @onclick="() => ShowAddParty = !ShowAddParty">@((ShowAddParty) ? "Cancel" : "Add Party")</button>
+              <button class="btn btn-sm btn-outline-secondary" @onclick="() => { ShowVendorSearch = !ShowVendorSearch; ShowAddParty = false; }">@((ShowVendorSearch) ? "Close Vendor Search" : "Add Vendor")</button>
+            </div>
+          </div>
+
+          @if (ShowAddParty)
+          {
+            <div class="card card-body mb-2">
+              <div class="row g-2">
+                <div class="col-md-4">
+                  <input class="form-control" placeholder="Name" @bind="NewPartyName" />
+                </div>
+                <div class="col-md-3">
+                  <input class="form-control" placeholder="Type (Person/Vendor)" @bind="NewPartyType" />
+                </div>
+                <div class="col-md-4">
+                  <input class="form-control" placeholder="Address" @bind="NewPartyAddress" />
+                </div>
+                <div class="col-md-1 d-grid">
+                  <button class="btn btn-primary" @onclick="AddNewParty">Add</button>
+                </div>
+              </div>
+            </div>
+          }
+
+          @if (ShowVendorSearch)
+          {
+            <div class="card card-body mb-2">
+              <div class="row g-2 align-items-center">
+                <div class="col-md-8">
+                  <input class="form-control" placeholder="Search vendor name" @bind="VendorSearchTerm" @onkeydown="@(async (KeyboardEventArgs e) => { if (e.Key == "Enter") await SearchVendors(); })" />
+                </div>
+                <div class="col-md-4 d-grid">
+                  <button class="btn btn-primary" @onclick="SearchVendors">Search</button>
+                </div>
+                <div class="col-12 mt-2">
+                  @if (VendorResults.Any())
+                  {
+                    <div class="table-responsive">
+                      <table class="table table-sm table-hover">
+                        <thead>
+                          <tr><th>Name</th><th style="width:120px">Type</th><th style="width:120px">Action</th></tr>
+                        </thead>
+                        <tbody>
+                          @foreach(var v in VendorResults)
+                          {
+                            <tr>
+                              <td>@v.Name</td>
+                              <td>@v.VendorType</td>
+                              <td><button class="btn btn-sm btn-outline-primary" @onclick="() => SelectVendor(v)">Select</button></td>
+                            </tr>
+                          }
+                        </tbody>
+                      </table>
+                    </div>
+                  }
+                  else
+                  {
+                    <div class="text-muted">No vendor results</div>
+                  }
+                </div>
+              </div>
+            </div>
+          }
+
+          <div class="table-responsive mb-2">
+            <table class="table table-sm table-hover">
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th style="width:120px">Type</th>
+                  <th style="width:80px">Payee 1</th>
+                  <th style="width:80px">Payee 2</th>
+                  <th style="width:80px">Mail To</th>
+                </tr>
+              </thead>
+              <tbody>
+                @if (PartyOptions.Any())
+                {
+                  @foreach(var p in PartyOptions)
+                  {
+                    <tr>
+                      <td>@p.Name</td>
+                      <td>@p.Type</td>
+                      <td class="text-center">
+                        <input type="radio" name="payeeSelect" value="@p.RowKey" checked="@(Model.PayeeId == p.EntityId && p.EntityId != null)" @onchange="() => SelectPayee(p)" />
+                      </td>
+                      <td class="text-center">
+                        <input type="checkbox" checked="@(Payee2Selection == p.RowKey)" @onchange="e => TogglePayee2(p, e)" />
+                      </td>
+                      <td class="text-center">
+                        <input type="radio" name="mailToSelect" value="@p.RowKey" checked="@(Model.MailToId == p.EntityId && p.EntityId != null)" @onchange="() => SelectMailTo(p)" />
+                      </td>
+                    </tr>
+                  }
+                }
+                else
+                {
+                  <tr>
+                    <td colspan="5" class="text-muted text-center">No parties found for this claim. Use "Add Party" or "Add Vendor".</td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+
+          @if (Payee2Selection != null)
+          {
+            <div class="mb-2">
+              <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="ClearPayee2">Clear Payee 2</button>
+            </div>
+          }
+
+          <div class="row">
+            <div class="col-md-6 mb-2">
+              <label class="form-label">Payee Name (snapshot)</label>
+              <input class="form-control" @bind="Model.PayeeName" />
+            </div>
+            <div class="col-md-6 mb-2">
+              <label class="form-label">Payee Address (snapshot)</label>
+              <input class="form-control" @bind="Model.PayeeAddress" />
+            </div>
+          </div>
+          <div class="row">
+            <div class="col-md-6 mb-2">
+              <label class="form-label">Mail To Name (snapshot)</label>
+              <input class="form-control" @bind="Model.MailToName" />
+            </div>
+            <div class="col-md-6 mb-2">
+              <label class="form-label">Mail To Address (snapshot)</label>
+              <input class="form-control" @bind="Model.MailToAddress" />
+            </div>
+          </div>
+        </div>
+
+        <div class="alert alert-danger" role="alert" style="display:@(Error==null?"none":"block")">@Error</div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" @onclick="Close">Cancel</button>
+        <button class="btn btn-primary" @onclick="Save">Save Payment</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+@code {
+  [Parameter] public bool Visible { get; set; }
+  [Parameter] public EventCallback<bool> VisibleChanged { get; set; }
+  [Parameter] public string? ClaimNumber { get; set; }
+  [Parameter] public long? SubClaimId { get; set; }
+  // If caller already selected a payment category (via icons), set this to hide the type selector
+  [Parameter] public int InitialCategoryId { get; set; }
+
+  PaymentDtoModel Model = new PaymentDtoModel();
+  List<CategoryDto> Categories = new();
+  List<PaymentReasonDto> Reasons = new();
+  List<PaymentBreakdownDto> Breakdowns = new();
+  List<PartyOption> PartyOptions = new();
+
+  List<BreakdownLine> Lines = new();
+  long SelectedBreakdownId = 0;
+  decimal NewBreakdownAmount = 0;
+  string? Error;
+  bool ShowAddParty = false;
+  string NewPartyName = string.Empty;
+  string NewPartyType = string.Empty;
+  string NewPartyAddress = string.Empty;
+  int TempPartyCounter = -1;
+  // Vendor search UI
+  bool ShowVendorSearch = false;
+  string VendorSearchTerm = string.Empty;
+  List<VendorResult> VendorResults = new();
+  // Second payee (attorney C/O scenario). null = single payee (unchecked by default).
+  string? Payee2Selection = null;
+  string Payee1NameSnapshot = string.Empty;
+  string? Payee1AddressSnapshot;
+  string Payee2NameSnapshot = string.Empty;
+  string? Payee2AddressSnapshot;
+
+  protected override async Task OnParametersSetAsync()
+  {
+    await LoadCategories();
+    await LoadReasons();
+    await LoadParties();
+
+    if (InitialCategoryId > 0)
+    {
+      Model.CategoryId = InitialCategoryId;
+      Reasons = Reasons.Where(r => r.CategoryId == InitialCategoryId).ToList();
+    }
+
+    // Auto-select the first party so payee/mail-to snapshots are populated by default
+    if (PartyOptions.Any() && Model.PayeeId == null && string.IsNullOrWhiteSpace(Model.PayeeName))
+    {
+      SelectPayee(PartyOptions.First());
+      SelectMailTo(PartyOptions.First());
+    }
+  }
+
+  void OnBodyShopToggled(ChangeEventArgs e)
+  {
+    var enabled = e?.Value is bool b && b;
+    Model.IsBodyShopPayment = enabled;
+    if (!enabled)
+    {
+      // switching back to Standard clears body-shop amounts so check amount resets
+      Model.PartsAmount = null;
+      Model.LaborAmount = null;
+      Model.ServiceAmount = null;
+      Lines.Clear();
+    }
+    RecalcCheckAmount();
+  }
+
+  async Task LoadCategories()
+  {
+    try
+    {
+      var res = await Http.GetFromJsonAsync<List<CategoryDto>>("/api/payments/categories");
+      if (res != null) Categories = res;
+    }
+    catch { }
+  }
+
+  async Task LoadReasons()
+  {
+    try
+    {
+      var res = await Http.GetFromJsonAsync<List<PaymentReasonDto>>("/api/payments/reasons");
+      if (res != null) Reasons = res;
+    }
+    catch { }
+  }
+
+  async Task LoadBreakdowns(long? reasonId)
+  {
+    Breakdowns.Clear();
+    try
+    {
+      var url = "/api/payments/breakdowns" + (reasonId.HasValue ? $"?reasonId={reasonId.Value}" : "");
+      var res = await Http.GetFromJsonAsync<List<PaymentBreakdownDto>>(url);
+      if (res != null) Breakdowns = res;
+    }
+    catch { }
+  }
+
+  async Task LoadParties()
+  {
+    try
+    {
+      List<PartyOption>? res = null;
+      if (!string.IsNullOrWhiteSpace(ClaimNumber))
+      {
+        res = await Http.GetFromJsonAsync<List<PartyOption>>($"/api/claims/{ClaimNumber}/parties");
+      }
+      else if (SubClaimId.HasValue)
+      {
+        res = await Http.GetFromJsonAsync<List<PartyOption>>($"/api/subclaims/{SubClaimId.Value}/parties");
+      }
+
+      if (res != null) PartyOptions = res;
+    }
+    catch { }
+  }
+
+  void SelectPayee(PartyOption p)
+  {
+    Model.PayeeId = p.EntityId;
+    Payee1NameSnapshot = p.Name;
+    Payee1AddressSnapshot = p.Address;
+    UpdatePayeeSnapshots();
+  }
+
+  void SelectPayee2(PartyOption p)
+  {
+    Payee2Selection = p.RowKey;
+    Payee2NameSnapshot = p.Name;
+    Payee2AddressSnapshot = p.Address;
+    Model.Payee2Id = p.EntityId;
+    UpdatePayeeSnapshots();
+  }
+
+  void TogglePayee2(PartyOption p, ChangeEventArgs e)
+  {
+    var isChecked = e?.Value is bool b && b;
+    if (isChecked)
+    {
+      SelectPayee2(p);
+    }
+    else
+    {
+      ClearPayee2();
+    }
+  }
+
+  void ClearPayee2()
+  {
+    Payee2Selection = null;
+    Payee2NameSnapshot = string.Empty;
+    Payee2AddressSnapshot = null;
+    Model.Payee2Id = null;
+    UpdatePayeeSnapshots();
+  }
+
+  // Compose the editable payee snapshots: with two payees the name becomes "P1 C/O P2"
+  // and the payee (check) address defaults to Payee 2's address.
+  void UpdatePayeeSnapshots()
+  {
+    if (Payee2Selection != null && !string.IsNullOrWhiteSpace(Payee2NameSnapshot))
+    {
+      Model.Payee2Name = Payee2NameSnapshot;
+      Model.Payee2Address = Payee2AddressSnapshot;
+      Model.PayeeName = $"{Payee1NameSnapshot} C/O {Payee2NameSnapshot}";
+      Model.PayeeAddress = Payee2AddressSnapshot;
+    }
+    else
+    {
+      Model.Payee2Id = null;
+      Model.Payee2Name = null;
+      Model.Payee2Address = null;
+      Model.PayeeName = Payee1NameSnapshot;
+      Model.PayeeAddress = Payee1AddressSnapshot;
+    }
+  }
+
+  void SelectMailTo(PartyOption p)
+  {
+    Model.MailToId = p.EntityId;
+    Model.MailToName = p.Name;
+    Model.MailToAddress = p.Address;
+  }
+
+  void AddNewParty()
+  {
+    if (string.IsNullOrWhiteSpace(NewPartyName)) return;
+    var newId = TempPartyCounter--;
+    var p = new PartyOption { EntityId = newId, Name = NewPartyName, Type = NewPartyType ?? "", Address = NewPartyAddress };
+    PartyOptions.Insert(0, p);
+    // select as payee by default
+    SelectPayee(p);
+    // reset form
+    NewPartyName = string.Empty; NewPartyType = string.Empty; NewPartyAddress = string.Empty; ShowAddParty = false;
+  }
+
+  async Task SearchVendors()
+  {
+    VendorResults.Clear();
+    if (string.IsNullOrWhiteSpace(VendorSearchTerm)) return;
+    try
+    {
+      var url = $"/api/vendors/search?term={System.Net.WebUtility.UrlEncode(VendorSearchTerm)}";
+      var res = await Http.GetFromJsonAsync<List<VendorResult>>(url);
+      if (res != null) VendorResults = res;
+    }
+    catch { }
+  }
+
+  void SelectVendor(VendorResult v)
+  {
+    // add vendor to party options and select as Payee by default
+    var newId = TempPartyCounter--;
+    var p = new PartyOption { EntityId = newId, Name = v.Name, Type = v.VendorType ?? "Vendor", Address = v.MainAddress };
+    PartyOptions.Insert(0, p);
+    SelectPayee(p);
+    ShowVendorSearch = false;
+    VendorResults.Clear();
+    VendorSearchTerm = string.Empty;
+  }
+
+  async Task OnCategoryChanged(ChangeEventArgs e)
+  {
+    // filter reasons by selected category
+    var catId = Model.CategoryId;
+    Reasons = (await Http.GetFromJsonAsync<List<PaymentReasonDto>>("/api/payments/reasons"))?.Where(r => r.CategoryId == catId).ToList() ?? new();
+    Breakdowns.Clear();
+  }
+
+  async Task OnReasonChanged(ChangeEventArgs e)
+  {
+    await LoadBreakdowns(Model.ReasonId);
+  }
+
+  void AddBreakdownLine()
+  {
+    if (SelectedBreakdownId == 0 || NewBreakdownAmount <= 0) return;
+    var b = Breakdowns.FirstOrDefault(x => x.BreakdownId == SelectedBreakdownId);
+    Lines.Add(new BreakdownLine { BreakdownId = SelectedBreakdownId, Name = b?.BreakdownName ?? "Line", Amount = NewBreakdownAmount });
+    NewBreakdownAmount = 0;
+    RecalcCheckAmount();
+  }
+
+  void RecalcCheckAmount()
+  {
+    decimal totalLines = Lines.Sum(l => l.Amount);
+    decimal parts = Model.PartsAmount ?? 0;
+    decimal labor = Model.LaborAmount ?? 0;
+    decimal service = Model.ServiceAmount ?? 0;
+    var calc = parts + labor + service + totalLines;
+    Model.CheckAmount = Math.Round(calc, 2);
+  }
+
+  // manual entry removed; CheckAmount is calculated from breakdown lines and part/labor/service
+
+  async Task Save()
+  {
+    Error = null;
+    Model.ClaimNumber = ClaimNumber;
+    Model.SubClaimId = SubClaimId;
+
+    // Only recalculate if body shop fields have values (preserve manual check amount entry)
+    if (Model.IsBodyShopPayment && (Model.PartsAmount.HasValue || Model.LaborAmount.HasValue || Model.ServiceAmount.HasValue))
+    {
+      RecalcCheckAmount();
+    }
+    Model.Amount = Model.CheckAmount ?? 0;
+
+    // Client-side validation per payment method / body shop rules
+    if (string.IsNullOrWhiteSpace(Model.PaymentMethod))
+    {
+      Error = "Payment method is required";
+      return;
+    }
+    if (Model.PaymentMethod == "FieldCheck" && string.IsNullOrWhiteSpace(Model.CheckNumber))
+    {
+      Error = "Check number is required for field/manual check payments";
+      return;
+    }
+    if ((Model.CheckAmount ?? 0) <= 0)
+    {
+      Error = "Check amount is required";
+      return;
+    }
+    if (string.IsNullOrWhiteSpace(Model.CheckDetails))
+    {
+      Error = "Remarks are required";
+      return;
+    }
+    if (Model.IsBodyShopPayment && (Model.PartsAmount == null || Model.LaborAmount == null))
+    {
+      Error = "Body shop payments require both Part and Labor amounts";
+      return;
+    }
+    if (string.IsNullOrWhiteSpace(Model.PayeeName))
+    {
+      Error = "Payee is required";
+      return;
+    }
+    if (Payee2Selection != null && string.IsNullOrWhiteSpace(Model.PayeeAddress))
+    {
+      Error = "Payee address is required when a second payee is specified";
+      return;
+    }
+
+    // Prepare DTO
+    var dto = Model.ToCreateDto();
+    dto.Details = Lines.Select(l => new PaymentDetailCreateDto { BreakdownId = l.BreakdownId, Amount = l.Amount }).ToList();
+
+    try
+    {
+      var response = await Http.PostAsJsonAsync("/api/payments", dto);
+      if (!response.IsSuccessStatusCode)
+      {
+        var txt = await response.Content.ReadAsStringAsync();
+        Error = txt;
+        return;
+      }
+      await Close();
+    }
+    catch (Exception ex)
+    {
+      Error = ex.Message;
+    }
+  }
+
+  async Task Close()
+  {
+    Visible = false;
+    await VisibleChanged.InvokeAsync(Visible);
+  }
+
+  class PaymentDtoModel
+  {
+    public string? ClaimNumber { get; set; }
+    public long? SubClaimId { get; set; }
+    public int CategoryId { get; set; }
+    public long? ReasonId { get; set; }
+    public decimal Amount { get; set; }
+    public decimal? CheckAmount { get; set; }
+    public bool IsBodyShopPayment { get; set; } = false;
+    public string? PaymentMethod { get; set; }
+    public decimal? PartsAmount { get; set; }
+    public decimal? LaborAmount { get; set; }
+    public decimal? ServiceAmount { get; set; }
+    public DateTime? DateOfServiceFrom { get; set; }
+    public DateTime? DateOfServiceTo { get; set; }
+    public string? InvoiceNumber { get; set; }
+    public bool Is1099 { get; set; } = true;
+    public string? CheckNumber { get; set; }
+    public string? BankNumber { get; set; }
+    public string? CheckDetails { get; set; }
+    public long? PayeeId { get; set; }
+    public string? PayeeName { get; set; }
+    public string? PayeeAddress { get; set; }
+    public long? Payee2Id { get; set; }
+    public string? Payee2Name { get; set; }
+    public string? Payee2Address { get; set; }
+    public long? MailToId { get; set; }
+    public string? MailToName { get; set; }
+    public string? MailToAddress { get; set; }
+
+    public CreatePaymentDto ToCreateDto() => new CreatePaymentDto
+    {
+    ClaimNumber = ClaimNumber,
+    SubClaimId = SubClaimId,
+    CategoryId = CategoryId,
+    ReasonId = ReasonId,
+    Amount = Amount,
+    CheckAmount = CheckAmount,
+    IsBodyShopPayment = IsBodyShopPayment,
+    PaymentMethod = PaymentMethod,
+    PartsAmount = PartsAmount,
+    LaborAmount = LaborAmount,
+    ServiceAmount = ServiceAmount,
+    DateOfServiceFrom = DateOfServiceFrom,
+    DateOfServiceTo = DateOfServiceTo,
+    InvoiceNumber = InvoiceNumber,
+    Is1099 = Is1099,
+    CheckNumber = CheckNumber,
+    BankNumber = BankNumber,
+    CheckDetails = CheckDetails,
+    PayeeId = PayeeId,
+    PayeeName = PayeeName,
+    PayeeAddress = PayeeAddress,
+    Payee2Id = Payee2Id,
+    Payee2Name = Payee2Name,
+    Payee2Address = Payee2Address,
+    MailToId = MailToId,
+    MailToName = MailToName,
+    MailToAddress = MailToAddress,
+    CreatedBy = "system"
+    };
+  }
+
+  class CategoryDto { public int CategoryId { get; set; } public string CategoryName { get; set; } = string.Empty; }
+  class BreakdownLine { public long? BreakdownId { get; set; } public string Name { get; set; } = string.Empty; public decimal Amount { get; set; } }
+  class PartyOption { public long? EntityId { get; set; } public string Name { get; set; } = string.Empty; public string Type { get; set; } = string.Empty; public string? Address { get; set; } public string RowKey => EntityId?.ToString() ?? $"temp_{GetHashCode()}"; }
+  class VendorResult { public long VendorId { get; set; } public long? EntityId { get; set; } public string Name { get; set; } = string.Empty; public string? VendorType { get; set; } public string? MainAddress { get; set; } }
+}

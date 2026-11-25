@@ -1,0 +1,171 @@
+@using ClaimsPortal.Models.Dto
+@inject HttpClient Http
+
+<div class="modal" tabindex="-1" style="display:@(Visible?"block":"none")">
+  <div class="modal-dialog">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h5 class="modal-title">Reserve Setup</h5>
+        <button type="button" class="btn-close" @onclick="Close"></button>
+      </div>
+      <div class="modal-body">
+        <div class="row mb-2">
+          <div class="col-md-7">
+            <label class="form-label">Claim Feature</label>
+            <input class="form-control" value="@FeatureLabel" readonly />
+          </div>
+          <div class="col-md-5">
+            <label class="form-label">Reserve Category</label>
+            <input class="form-control" value="@CategoryLabel" readonly />
+          </div>
+        </div>
+
+        <div class="row mb-2">
+          <div class="col-md-6">
+            <label class="form-label">Current Reserve</label>
+            <input class="form-control" value="@CurrentReserve.ToString("N2")" readonly />
+          </div>
+          <div class="col-md-6">
+            <label class="form-label">Adjustment Amount <span class="text-danger">*</span></label>
+            <input class="form-control" type="number" step="0.01" @bind="AdjustmentAmount" @bind:event="oninput" />
+            <div class="form-text">Positive values increase, negative values decrease the reserve.</div>
+          </div>
+        </div>
+
+        <div class="mb-3">
+          <label class="form-label">Resulting Reserve</label>
+          <input class="form-control fw-bold @(ResultingReserve < 0 ? "is-invalid" : "")" value="@ResultingReserve.ToString("N2")" readonly />
+          @if (ResultingReserve < 0)
+          {
+            <div class="invalid-feedback d-block">Resulting reserve cannot be negative.</div>
+          }
+        </div>
+
+        <div class="mb-2">
+          <label class="form-label">Reason <span class="text-danger">*</span></label>
+          <textarea class="form-control" rows="2" @bind="Reason"></textarea>
+        </div>
+
+        <div class="alert alert-danger" role="alert" style="display:@(Error==null?"none":"block")">@Error</div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" @onclick="Close">Cancel</button>
+        <button class="btn btn-primary" @onclick="Save" disabled="@IsSaving">Save</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+@code {
+  [Parameter] public bool Visible { get; set; }
+  [Parameter] public EventCallback<bool> VisibleChanged { get; set; }
+  [Parameter] public string? ClaimNumber { get; set; }
+  [Parameter] public long? SubClaimId { get; set; }
+  [Parameter] public string? FeatureLabel { get; set; }
+  // "Loss" => Indemnity reserve, "Expense" => Expense reserve
+  [Parameter] public string ReserveType { get; set; } = "Loss";
+  [Parameter] public EventCallback OnSaved { get; set; }
+
+  int CategoryId = 0;
+  string CategoryLabel = "";
+  decimal CurrentReserve = 0;
+  decimal AdjustmentAmount = 0;
+  string Reason = string.Empty;
+  string? Error;
+  bool IsSaving = false;
+
+  decimal ResultingReserve => CurrentReserve + AdjustmentAmount;
+
+  protected override async Task OnParametersSetAsync()
+  {
+    if (!Visible || !SubClaimId.HasValue) return;
+
+    Error = null;
+    Reason = string.Empty;
+    AdjustmentAmount = 0;
+
+    var isLoss = string.Equals(ReserveType, "Loss", StringComparison.OrdinalIgnoreCase);
+    CategoryLabel = isLoss ? "Loss (Indemnity) Reserve" : "Expense Reserve";
+
+    try
+    {
+      // Resolve the category id (INDEMNITY or EXPENSE)
+      var categories = await Http.GetFromJsonAsync<List<CategoryDto>>("/api/payments/categories");
+      var targetCode = isLoss ? "INDEMNITY" : "EXPENSE";
+      CategoryId = categories?.FirstOrDefault(c => string.Equals(c.CategoryCode, targetCode, StringComparison.OrdinalIgnoreCase))?.CategoryId ?? 0;
+
+      // Load current reserve for this feature/category
+      var url = $"/api/payments/reserves?claimNumber={System.Net.WebUtility.UrlEncode(ClaimNumber)}&subClaimId={SubClaimId.Value}&categoryId={CategoryId}";
+      var reserves = await Http.GetFromJsonAsync<List<ReserveDto>>(url);
+      CurrentReserve = reserves?.OrderByDescending(r => r.ReserveId).FirstOrDefault()?.Amount ?? 0;
+    }
+    catch { }
+  }
+
+  async Task Save()
+  {
+    Error = null;
+
+    if (AdjustmentAmount == 0)
+    {
+      Error = "Adjustment amount cannot be zero";
+      return;
+    }
+    if (string.IsNullOrWhiteSpace(Reason))
+    {
+      Error = "Reason is required";
+      return;
+    }
+    if (ResultingReserve < 0)
+    {
+      Error = "Resulting reserve cannot be negative";
+      return;
+    }
+    if (CategoryId <= 0)
+    {
+      Error = "Reserve category could not be resolved";
+      return;
+    }
+
+    IsSaving = true;
+    try
+    {
+      var dto = new ReserveAdjustDto
+      {
+        ClaimNumber = ClaimNumber,
+        SubClaimId = SubClaimId,
+        CategoryId = CategoryId,
+        AdjustmentAmount = AdjustmentAmount,
+        Reason = Reason,
+        CreatedBy = "system"
+      };
+
+      var response = await Http.PostAsJsonAsync("/api/reserves/adjust", dto);
+      if (!response.IsSuccessStatusCode)
+      {
+        Error = await response.Content.ReadAsStringAsync();
+        return;
+      }
+
+      await OnSaved.InvokeAsync();
+      await Close();
+    }
+    catch (Exception ex)
+    {
+      Error = ex.Message;
+    }
+    finally
+    {
+      IsSaving = false;
+    }
+  }
+
+  async Task Close()
+  {
+    Visible = false;
+    await VisibleChanged.InvokeAsync(Visible);
+  }
+
+  class CategoryDto { public int CategoryId { get; set; } public string CategoryCode { get; set; } = string.Empty; public string CategoryName { get; set; } = string.Empty; }
+  class ReserveDto { public long ReserveId { get; set; } public decimal Amount { get; set; } public decimal Available { get; set; } }
+}

@@ -1,0 +1,56 @@
+@inject ClaimsRulesService Rules
+@inject ILogger<ProgramSelect> Logger
+
+<div class="border rounded p-2">
+    <label>Find Coverage Program <input class="form-control" maxlength="150" @bind="Search" /></label>
+    <button class="btn btn-sm btn-outline-secondary" type="button" disabled="@(Busy || Disabled)" @onclick="Find">Find programs</button>
+    @if (Error != null) { <p class="text-danger" role="alert">@Error</p> }
+    <label>Coverage Program
+        <select class="form-select" value="@Value" @onchange="Select" disabled="@(Busy || Disabled)">
+            <option value="0">Select program</option>
+            @if (Selected != null && !Items.Any(p => p.CoverageProgramId == Selected.CoverageProgramId))
+            { <option value="@Selected.CoverageProgramId">@Selected.ProgramCode - @Selected.Name</option> }
+            @foreach (var p in Items) { <option value="@p.CoverageProgramId">@p.ProgramCode - @p.Name</option> }
+        </select>
+    </label>
+    <button class="btn btn-sm btn-outline-secondary" type="button" disabled="@(Busy || Disabled || Page == 1)" @onclick="Previous">Previous programs</button>
+    <span>Page @Page</span>
+    <button class="btn btn-sm btn-outline-secondary" type="button" disabled="@(Busy || Disabled || Page * 25 >= Total)" @onclick="Next">Next programs</button>
+</div>
+
+@code {
+    [Parameter] public long Value { get; set; }
+    [Parameter] public EventCallback<long> ValueChanged { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    private string Search = "";
+    private int Page = 1, Total;
+    private IReadOnlyList<CoverageProgram> Items = [];
+    private CoverageProgram? Selected;
+    private bool Busy;
+    private string? Error;
+    protected override async Task OnParametersSetAsync()
+    {
+        if (Items.Count == 0 && Error == null) await Load();
+        if (Value > 0 && Selected?.CoverageProgramId != Value)
+        {
+            try { Selected = await Rules.ProgramAsync(Value); }
+            catch (Exception ex) { Logger.LogError(ex, "Selected program load failed"); Error = "Unable to load the selected program."; }
+        }
+    }
+    private async Task Select(ChangeEventArgs args)
+    {
+        if (!long.TryParse(args.Value?.ToString(), out var id)) { Error = "Invalid program selection."; return; }
+        Selected = Items.FirstOrDefault(x => x.CoverageProgramId == id);
+        await ValueChanged.InvokeAsync(id);
+    }
+    private async Task Find() { Page = 1; await Load(); }
+    private async Task Previous() { Page--; await Load(); }
+    private async Task Next() { Page++; await Load(); }
+    private async Task Load()
+    {
+        Busy = true; Error = null;
+        try { var result = await Rules.ProgramsAsync(Search, RuleStatus.All, Page); Items = result.Items; Total = result.Total; }
+        catch (Exception ex) { Logger.LogError(ex, "Program selector load failed"); Error = "Unable to load programs. No empty success is assumed."; }
+        finally { Busy = false; }
+    }
+}

@@ -1,0 +1,13 @@
+﻿{
+    "stepId":  14,
+    "versionId":  2,
+    "stepKey":  "MedicalRecordsReview",
+    "name":  "Medical Records Review",
+    "stepOrder":  4,
+    "responsibleRole":  "ClaimsUser",
+    "required":  true,
+    "autoComplete":  false,
+    "slaDays":  null,
+    "blockClosure":  false,
+    "statusTrigger":  null
+}

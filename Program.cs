@@ -6,6 +6,9 @@ using System.IO;
 using ClaimsPortal.Models;
 using ClaimsPortal.Models.Dto;
 using ClaimsPortal.Utils;
+using ClaimsPortal.Services.ClaimsRules;
+using Microsoft.AspNetCore.Authentication.Negotiate;
+using Microsoft.AspNetCore.Components.Authorization;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -15,6 +18,25 @@ System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Inst
 // Add services to the container.
 builder.Services.AddRazorComponents()
     .AddInteractiveServerComponents();
+
+builder.Services.AddAuthentication(NegotiateDefaults.AuthenticationScheme).AddNegotiate();
+builder.Services.AddCascadingAuthenticationState();
+builder.Services.Configure<ClaimsRulesAccessOptions>(builder.Configuration.GetSection("ClaimsRulesAccess"));
+var rulesAccess = builder.Configuration.GetSection("ClaimsRulesAccess").Get<ClaimsRulesAccessOptions>() ?? new();
+builder.Services.AddAuthorization(options =>
+{
+    options.AddPolicy(ClaimsRulesPolicies.View, policy =>
+        policy.RequireAssertion(context => ClaimsRulesPolicies.CanAccess(context.User, rulesAccess, false)));
+    options.AddPolicy(ClaimsRulesPolicies.Administer, policy =>
+        policy.RequireAssertion(context => ClaimsRulesPolicies.CanAccess(context.User, rulesAccess, true)));
+});
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddScoped<ClaimsRulesAccess>();
+builder.Services.AddScoped<ClaimsRulesService>();
+builder.Services.AddScoped<RuleResolutionService>();
+builder.Services.AddDbContextFactory<ClaimsRulesDbContext>(options =>
+    options.UseSqlServer(builder.Configuration.GetConnectionString("ClaimsConnection"),
+        sql => sql.MigrationsHistoryTable("__ClaimsRulesMigrationsHistory")));
 
 // Show detailed Blazor circuit errors in development to aid debugging
 if (builder.Environment.IsDevelopment())
@@ -38,6 +60,7 @@ builder.Services.AddScoped<DatabaseLookupService>();
 builder.Services.AddScoped<IDatabasePolicyService, DatabasePolicyService>();
 builder.Services.AddScoped<IDatabaseEntityService, DatabaseEntityService>();
 builder.Services.AddScoped<IDatabaseClaimService, DatabaseClaimService>();
+builder.Services.AddScoped<IPaymentWorkflowService, PaymentWorkflowService>();
 
 // Register Vendor Services - Database Connected Implementations
 builder.Services.AddScoped<IVendorService, DatabaseVendorService>();
@@ -48,6 +71,9 @@ builder.Services.AddScoped<IPolicyService, MockPolicyService>();
 builder.Services.AddScoped<IClaimService, MockClaimService>();
 builder.Services.AddScoped<IAdjusterService, MockAdjusterService>();
 builder.Services.AddScoped<ILookupService, MockLookupService>();
+
+// Workflow service (rules engine)
+builder.Services.AddScoped<WorkflowService>();
 
 // Register Letter config store so components can read/write configured letter rules
 builder.Services.AddSingleton<LetterConfigStore>();
@@ -67,7 +93,9 @@ builder.Services.AddScoped(sp =>
 builder.Services.AddScoped<LetterService>();
 
 // Register background worker to process letter generation queue
-builder.Services.AddHostedService<LetterGenerationWorker>();
+// Temporarily disabled to avoid PlatformNotSupportedException noise during local debugging.
+// To re-enable, restore the following line:
+// builder.Services.AddHostedService<LetterGenerationWorker>();
 
 // Letter generation services removed: PDF generation and inline editing disabled per request
 // (LetterService, PdfFormService, ITextPdfFormService, LetterGenerationWorker unregistered)
@@ -92,6 +120,8 @@ if (!app.Environment.IsDevelopment())
 }
 
 app.UseStatusCodePagesWithReExecute("/not-found", createScopeForStatusCodePages: true);
+app.UseAuthentication();
+app.UseAuthorization();
 app.UseAntiforgery();
 
 app.MapStaticAssets();
@@ -208,6 +238,649 @@ app.MapGet("/api/generated", (IWebHostEnvironment env) =>
         app.Logger.LogWarning(ex, "Failed to list generated letters");
         return Results.StatusCode(500);
     }
+});
+
+// Payment module: lookups and create (basic reserve check)
+app.MapGet("/api/payments/reasons", async (ClaimsPortalDbContext db) =>
+{
+    var reasons = await db.PaymentReasons
+        .Where(r => r.IsActive)
+        .Select(r => new { r.ReasonId, r.ReasonCode, r.ReasonName, r.CategoryId })
+        .ToListAsync();
+    return Results.Ok(reasons);
+});
+
+app.MapGet("/api/payments/breakdowns", async (int? reasonId, ClaimsPortalDbContext db) =>
+{
+    var q = db.PaymentBreakdowns.AsQueryable().Where(b => b.IsActive);
+    if (reasonId.HasValue && reasonId.Value > 0) q = q.Where(b => b.ReasonId == reasonId.Value);
+    var list = await q.Select(b => new { b.BreakdownId, b.ReasonId, b.BreakdownCode, b.BreakdownName }).ToListAsync();
+    return Results.Ok(list);
+});
+
+app.MapGet("/api/payments/reserves", async (string claimNumber, long? subClaimId, int? categoryId, ClaimsPortalDbContext db) =>
+{
+    var q = db.Reserves.AsQueryable().Where(r => r.IsActive);
+    if (!string.IsNullOrWhiteSpace(claimNumber)) q = q.Where(r => r.ClaimNumber == claimNumber);
+    if (subClaimId.HasValue) q = q.Where(r => r.SubClaimId == subClaimId.Value);
+    if (categoryId.HasValue) q = q.Where(r => r.CategoryId == categoryId.Value);
+
+    var list = await q.Select(r => new { r.ReserveId, r.ClaimNumber, r.SubClaimId, r.CategoryId, r.Amount, r.Available }).ToListAsync();
+    return Results.Ok(list);
+});
+
+// Reserve setup/adjustment: positive values increase, negative values decrease.
+// Every adjustment creates a ReserveHistory transaction. No authority-limit validation (deferred).
+app.MapPost("/api/reserves/adjust", async (ClaimsPortal.Models.Dto.ReserveAdjustDto dto, ClaimsPortalDbContext db) =>
+{
+    if (dto == null) return Results.BadRequest("Invalid payload");
+    if (string.IsNullOrWhiteSpace(dto.Reason)) return Results.BadRequest("Reason is required");
+    if (dto.AdjustmentAmount == 0) return Results.BadRequest("Adjustment amount cannot be zero");
+    if (dto.CategoryId <= 0) return Results.BadRequest("Reserve category is required");
+
+    await using var tx = await db.Database.BeginTransactionAsync();
+
+    // Find or create the active reserve for this claim/feature/category
+    var reserve = await db.Reserves
+        .Where(r => r.IsActive && r.CategoryId == dto.CategoryId && r.ClaimNumber == dto.ClaimNumber && r.SubClaimId == dto.SubClaimId)
+        .OrderByDescending(r => r.ReserveId)
+        .FirstOrDefaultAsync();
+
+    var isNew = reserve == null;
+    if (isNew)
+    {
+        reserve = new ClaimsPortal.Data.Reserve
+        {
+            ClaimNumber = dto.ClaimNumber,
+            SubClaimId = dto.SubClaimId,
+            CategoryId = dto.CategoryId,
+            Amount = 0,
+            Available = 0,
+            IsActive = true,
+            CreatedBy = dto.CreatedBy,
+            CreatedOn = DateTimeOffset.UtcNow
+        };
+        db.Reserves.Add(reserve);
+    }
+
+    var newAmount = reserve.Amount + dto.AdjustmentAmount;
+    var newAvailable = reserve.Available + dto.AdjustmentAmount;
+    if (newAmount < 0 || newAvailable < 0)
+        return Results.BadRequest("Resulting reserve cannot be negative");
+
+    reserve.Amount = newAmount;
+    reserve.Available = newAvailable;
+
+    await db.SaveChangesAsync(); // ensure ReserveId exists for history
+
+    db.ReserveHistory.Add(new ClaimsPortal.Data.ReserveHistory
+    {
+        ReserveId = reserve.ReserveId,
+        ChangeType = isNew ? "Setup" : (dto.AdjustmentAmount > 0 ? "Increase" : "Decrease"),
+        Amount = dto.AdjustmentAmount,
+        BalanceAfter = newAmount,
+        Notes = dto.Reason,
+        CreatedBy = dto.CreatedBy,
+        CreatedOn = DateTimeOffset.UtcNow
+    });
+
+    // Keep SubClaim Expense/Indemnity reserve display fields in sync
+    if (dto.SubClaimId.HasValue)
+    {
+        var sub = await db.SubClaims.FirstOrDefaultAsync(s => s.SubClaimId == dto.SubClaimId.Value);
+        if (sub != null)
+        {
+            var category = await db.PaymentCategories.FirstOrDefaultAsync(c => c.CategoryId == dto.CategoryId);
+            var isIndemnity = string.Equals(category?.CategoryCode, "INDEMNITY", StringComparison.OrdinalIgnoreCase);
+            if (isIndemnity) sub.IndemnityReserve = newAmount;
+            else sub.ExpenseReserve = newAmount;
+        }
+    }
+
+    await db.SaveChangesAsync();
+    await tx.CommitAsync();
+
+    return Results.Ok(new { reserve.ReserveId, reserve.Amount, reserve.Available });
+});
+
+app.MapPost("/api/payments", async (
+    ClaimsPortal.Models.Dto.CreatePaymentDto dto,
+    ClaimsPortalDbContext db,
+    IPaymentWorkflowService paymentWorkflow,
+    CancellationToken cancellationToken) =>
+{
+    if (dto == null) return Results.BadRequest("Invalid payload");
+
+    // Ensure ClaimNumber — derive from the selected feature when not supplied
+    if (string.IsNullOrWhiteSpace(dto.ClaimNumber) && dto.SubClaimId.HasValue)
+    {
+        dto.ClaimNumber = await db.SubClaims
+            .Where(s => s.SubClaimId == dto.SubClaimId.Value)
+            .Select(s => s.ClaimNumber)
+            .FirstOrDefaultAsync(cancellationToken);
+    }
+    if (string.IsNullOrWhiteSpace(dto.ClaimNumber))
+        return Results.BadRequest("Claim number is required");
+
+    // Validate payment method rules
+    var method = dto.PaymentMethod?.Trim();
+    if (string.IsNullOrWhiteSpace(method) || (method != "FieldCheck" && method != "Check" && method != "ACH"))
+        return Results.BadRequest("Payment method is required (FieldCheck, Check, or ACH)");
+    if (method == "FieldCheck" && string.IsNullOrWhiteSpace(dto.CheckNumber))
+        return Results.BadRequest("Check number is required for field/manual check payments");
+    if (string.IsNullOrWhiteSpace(dto.CheckDetails))
+        return Results.BadRequest("Remarks are required");
+
+    // Body shop requires separate Part and Labor amounts (NYDFS)
+    if (dto.IsBodyShopPayment && (dto.PartsAmount == null || dto.LaborAmount == null))
+        return Results.BadRequest("Body shop payments require both Part and Labor amounts");
+
+    // Payee is always required; if a second payee is present a payee address is required
+    if (string.IsNullOrWhiteSpace(dto.PayeeName))
+        return Results.BadRequest("Payee is required");
+    if (!string.IsNullOrWhiteSpace(dto.Payee2Name) && string.IsNullOrWhiteSpace(dto.PayeeAddress))
+        return Results.BadRequest("Payee address is required when a second payee is specified");
+
+    // Business rule: coverage approval must be completed before payment issuance (BR-002/BR-003)
+    if (dto.SubClaimId.HasValue)
+    {
+        // find workflow instances for this subclaim with a denial
+        var denied = await db.WorkflowInstances
+            .Where(i => i.SubClaimId == dto.SubClaimId)
+            .Join(db.CoverageDecisions, i => i.InstanceId, c => c.InstanceId, (i, c) => c)
+            .Where(c => c.Decision == "Denied")
+            .AnyAsync(cancellationToken);
+
+        if (denied) return Results.BadRequest("Coverage denied for this subclaim - payment not allowed");
+    }
+
+    var result = await paymentWorkflow.CreateAsync(dto, method, cancellationToken);
+    return result.Code switch
+    {
+        PaymentWorkflowResultCode.Success =>
+            Results.Created($"/api/payments/{result.PaymentId}", new { result.PaymentId }),
+        PaymentWorkflowResultCode.InvalidAmount => Results.BadRequest("Payment amount must be positive and match the check amount"),
+        PaymentWorkflowResultCode.NoReserve => Results.Conflict("No reserve found for claim/feature/category"),
+        PaymentWorkflowResultCode.InsufficientReserve => Results.Conflict("Insufficient reserve available"),
+        _ => Results.Conflict("Payment could not be created")
+    };
+})
+    .WithName("CreatePayment")
+    .WithSummary("Create a pending payment without posting financial activity")
+    .Produces(StatusCodes.Status201Created)
+    .Produces(StatusCodes.Status400BadRequest)
+    .Produces(StatusCodes.Status409Conflict);
+
+app.MapPost("/api/payments/{id:long}/approve", async (
+    long id,
+    ClaimsPortal.Models.Dto.PaymentTransitionDto dto,
+    IPaymentWorkflowService paymentWorkflow,
+    CancellationToken cancellationToken) =>
+{
+    var result = await paymentWorkflow.ApproveAsync(id, dto.CreatedBy, cancellationToken);
+    return result.Code switch
+    {
+        PaymentWorkflowResultCode.Success => Results.Ok(new { result.PaymentId, Status = "Approved" }),
+        PaymentWorkflowResultCode.NotFound => Results.NotFound(),
+        _ => Results.Conflict("Only pending payments can be approved")
+    };
+})
+    .WithName("ApprovePayment")
+    .WithSummary("Approve a pending payment without financial impact")
+    .Produces(StatusCodes.Status200OK)
+    .Produces(StatusCodes.Status404NotFound)
+    .Produces(StatusCodes.Status409Conflict);
+
+// Get payment categories (for UI payment type selector)
+app.MapGet("/api/payments/categories", async (ClaimsPortalDbContext db) =>
+{
+    // Exclude reimbursement which is not treated as a payment type in the UI
+    var cats = await db.PaymentCategories
+        .Where(c => c.CategoryCode != "REIMBURSE")
+        .Select(c => new { c.CategoryId, c.CategoryCode, c.CategoryName })
+        .ToListAsync();
+    return Results.Ok(cats);
+});
+
+// List candidate parties for a claim (Insured, Claimants) for Payee/MailTo selection
+app.MapGet("/api/claims/{claimNumber}/parties", async (string claimNumber, ClaimsPortalDbContext db) =>
+{
+    if (string.IsNullOrWhiteSpace(claimNumber)) return Results.BadRequest();
+
+    var parties = new List<object>();
+
+    var fnol = await db.FNOLs.FirstOrDefaultAsync(f => f.ClaimNumber == claimNumber);
+    if (fnol != null)
+    {
+        // Resolve insured's EntityMaster id via the policy (keeps row keys non-null for selection logic)
+        var insuredEntityId = await db.Policies
+            .Where(p => p.PolicyNumber == fnol.PolicyNumber && p.InsuredEntityId != null)
+            .Select(p => p.InsuredEntityId)
+            .FirstOrDefaultAsync();
+        parties.Add(new {
+            Type = "Insured",
+            Name = fnol.InsuredName,
+            Address = fnol.InsuredAddress,
+            EntityId = insuredEntityId ?? (long?)null
+        });
+    }
+
+    var claimants = await db.Claimants.Where(c => c.ClaimNumber == claimNumber).ToListAsync();
+    var claimantEntityIds = claimants.Where(c => c.ClaimantEntityId.HasValue).Select(c => c.ClaimantEntityId!.Value).Distinct().ToList();
+    var claimantEntities = await db.EntityMasters
+        .Where(e => claimantEntityIds.Contains(e.EntityId))
+        .Select(e => new { e.EntityId, Addresses = e.Addresses.Where(a => a.AddressType == 'M').Select(a => new { a.StreetAddress, a.Apt, a.City, a.State, a.ZipCode }).ToList() })
+        .ToListAsync();
+    foreach (var c in claimants)
+    {
+        var addr = claimantEntities.FirstOrDefault(e => e.EntityId == c.ClaimantEntityId)?.Addresses.FirstOrDefault();
+        var addrStr = addr == null ? (string?)null : string.Join(", ", new[] { addr.StreetAddress, addr.Apt, addr.City, addr.State, addr.ZipCode }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        parties.Add(new { Type = c.ClaimantType ?? "Claimant", Name = c.ClaimantName, Address = addrStr, EntityId = c.ClaimantEntityId });
+    }
+
+    // Include claimant attorneys (EntityMaster) when present
+    var attorneyIds = claimants.Where(c => c.AttorneyEntityId.HasValue).Select(c => c.AttorneyEntityId!.Value).Distinct().ToList();
+    if (attorneyIds.Any())
+    {
+        var attorneys = await db.EntityMasters
+            .Where(e => attorneyIds.Contains(e.EntityId))
+            .Select(e => new { e.EntityId, e.EntityName, Addresses = e.Addresses.Where(a => a.AddressType == 'M').Select(a => new { a.StreetAddress, a.Apt, a.City, a.State, a.ZipCode }).ToList() })
+            .ToListAsync();
+        foreach (var a in attorneys)
+        {
+            var addr = a.Addresses.FirstOrDefault();
+            var addrStr = addr == null ? (string?)null : string.Join(", ", new[] { addr.StreetAddress, addr.Apt, addr.City, addr.State, addr.ZipCode }.Where(s => !string.IsNullOrWhiteSpace(s)));
+            parties.Add(new { Type = "Attorney", Name = a.EntityName, Address = addrStr, EntityId = (long?)a.EntityId });
+        }
+    }
+
+    return Results.Ok(parties);
+});
+
+// List candidate parties for a sub-claim (fallback when UI only has SubClaimId)
+app.MapGet("/api/subclaims/{id:long}/parties", async (long id, ClaimsPortalDbContext db) =>
+{
+    var sub = await db.SubClaims.FirstOrDefaultAsync(s => s.SubClaimId == id);
+    if (sub == null) return Results.NotFound();
+    var claimNumber = sub.ClaimNumber;
+    if (string.IsNullOrWhiteSpace(claimNumber)) return Results.BadRequest();
+
+    var parties = new List<object>();
+
+    var fnol = await db.FNOLs.FirstOrDefaultAsync(f => f.ClaimNumber == claimNumber);
+    if (fnol != null)
+    {
+        // Resolve insured's EntityMaster id via the policy (keeps row keys non-null for selection logic)
+        var insuredEntityId = await db.Policies
+            .Where(p => p.PolicyNumber == fnol.PolicyNumber && p.InsuredEntityId != null)
+            .Select(p => p.InsuredEntityId)
+            .FirstOrDefaultAsync();
+        parties.Add(new {
+            Type = "Insured",
+            Name = fnol.InsuredName,
+            Address = fnol.InsuredAddress,
+            EntityId = insuredEntityId ?? (long?)null
+        });
+    }
+
+    var claimants = await db.Claimants.Where(c => c.ClaimNumber == claimNumber).ToListAsync();
+    var claimantEntityIds = claimants.Where(c => c.ClaimantEntityId.HasValue).Select(c => c.ClaimantEntityId!.Value).Distinct().ToList();
+    var claimantEntities = await db.EntityMasters
+        .Where(e => claimantEntityIds.Contains(e.EntityId))
+        .Select(e => new { e.EntityId, Addresses = e.Addresses.Where(a => a.AddressType == 'M').Select(a => new { a.StreetAddress, a.Apt, a.City, a.State, a.ZipCode }).ToList() })
+        .ToListAsync();
+    foreach (var c in claimants)
+    {
+        var addr = claimantEntities.FirstOrDefault(e => e.EntityId == c.ClaimantEntityId)?.Addresses.FirstOrDefault();
+        var addrStr = addr == null ? (string?)null : string.Join(", ", new[] { addr.StreetAddress, addr.Apt, addr.City, addr.State, addr.ZipCode }.Where(s => !string.IsNullOrWhiteSpace(s)));
+        parties.Add(new { Type = c.ClaimantType ?? "Claimant", Name = c.ClaimantName, Address = addrStr, EntityId = c.ClaimantEntityId });
+    }
+
+    // Include property owners from FNOL property damage if present
+    var owners = await db.FnolPropertyDamages.Where(p => p.ClaimNumber == claimNumber && !string.IsNullOrEmpty(p.OwnerName)).ToListAsync();
+    foreach (var o in owners)
+    {
+        parties.Add(new { Type = "PropertyOwner", Name = o.OwnerName, Address = o.OwnerAddress, EntityId = o.OwnerEntityId });
+    }
+
+    // Include claimant attorneys (EntityMaster) when present
+    var attorneyIds2 = claimants.Where(c => c.AttorneyEntityId.HasValue).Select(c => c.AttorneyEntityId!.Value).Distinct().ToList();
+    if (attorneyIds2.Any())
+    {
+        var attorneys2 = await db.EntityMasters
+            .Where(e => attorneyIds2.Contains(e.EntityId))
+            .Select(e => new { e.EntityId, e.EntityName, Addresses = e.Addresses.Where(a => a.AddressType == 'M').Select(a => new { a.StreetAddress, a.Apt, a.City, a.State, a.ZipCode }).ToList() })
+            .ToListAsync();
+        foreach (var a in attorneys2)
+        {
+            var addr = a.Addresses.FirstOrDefault();
+            var addrStr = addr == null ? (string?)null : string.Join(", ", new[] { addr.StreetAddress, addr.Apt, addr.City, addr.State, addr.ZipCode }.Where(s => !string.IsNullOrWhiteSpace(s)));
+            parties.Add(new { Type = "Attorney", Name = a.EntityName, Address = addrStr, EntityId = (long?)a.EntityId });
+        }
+    }
+
+    return Results.Ok(parties);
+});
+
+// Workflow engine: templates and instances (basic minimal endpoints)
+app.MapGet("/api/workflow/templates", async (ClaimsPortalDbContext db) =>
+{
+    var list = await db.WorkflowTemplates
+        .OrderBy(w => w.Name)
+        .Select(w => new { w.TemplateId, w.Name, w.ClaimType, w.IsActive })
+        .ToListAsync();
+    return Results.Ok(list);
+});
+
+app.MapPost("/api/workflow/templates", async (WorkflowTemplate tpl, ClaimsPortalDbContext db) =>
+{
+    if (tpl == null) return Results.BadRequest();
+    tpl.CreatedAt = DateTime.UtcNow;
+    db.WorkflowTemplates.Add(tpl);
+    await db.SaveChangesAsync();
+    return Results.Created($"/api/workflow/templates/{tpl.TemplateId}", tpl);
+});
+
+app.MapPost("/api/workflow/versions", async (WorkflowVersion version, ClaimsPortalDbContext db) =>
+{
+    if (version == null) return Results.BadRequest();
+    db.WorkflowVersions.Add(version);
+    await db.SaveChangesAsync();
+    return Results.Created($"/api/workflow/versions/{version.VersionId}", version);
+});
+
+app.MapPost("/api/workflow/steps", async (WorkflowStep step, ClaimsPortalDbContext db) =>
+{
+    if (step == null) return Results.BadRequest();
+    db.WorkflowSteps.Add(step);
+    await db.SaveChangesAsync();
+    return Results.Created($"/api/workflow/steps/{step.StepId}", step);
+});
+
+// Coverage decision endpoint
+app.MapPost("/api/workflow/coverage", async (long instanceId, string decision, string? reason, string performedBy, ClaimsPortalDbContext db, WorkflowService wf) =>
+{
+    if (string.IsNullOrWhiteSpace(decision)) return Results.BadRequest("decision required");
+    var cd = new CoverageDecision { InstanceId = instanceId, Decision = decision, Reason = reason, PerformedBy = performedBy, PerformedAt = DateTime.UtcNow };
+    db.CoverageDecisions.Add(cd);
+    db.WorkflowAudits.Add(new WorkflowAudit { UserId = performedBy, Action = "CoverageDecision", Timestamp = DateTime.UtcNow, OldValue = null, NewValue = decision, Reason = reason });
+    await db.SaveChangesAsync();
+
+    // Recalculate subclaim status and parent claim
+    var inst = await db.WorkflowInstances.FirstOrDefaultAsync(i => i.InstanceId == instanceId);
+    if (inst != null && inst.SubClaimId.HasValue)
+    {
+        await wf.RecalculateSubClaimStatus(inst.SubClaimId.Value);
+        if (!string.IsNullOrEmpty(inst.ClaimNumber)) await wf.RecalculateClaimStatus(inst.ClaimNumber);
+    }
+
+    return Results.Ok(cd);
+});
+
+// Start a workflow instance for a claim/subclaim
+// Accept a JSON body so the client can POST { versionId, claimNumber, subClaimId }
+app.MapPost("/api/workflow/instances/start", async (HttpRequest req, ClaimsPortalDbContext db) =>
+{
+    var payload = await req.ReadFromJsonAsync<StartWorkflowRequest>();
+    if (payload == null || string.IsNullOrWhiteSpace(payload.ClaimNumber)) return Results.BadRequest("claimNumber required");
+
+    var inst = new WorkflowInstance { VersionId = payload.VersionId, ClaimNumber = payload.ClaimNumber, SubClaimId = payload.SubClaimId, Status = "InProgress", StartedAt = DateTime.UtcNow };
+    db.WorkflowInstances.Add(inst);
+    await db.SaveChangesAsync();
+
+    // Create step instances for steps in the version
+    var steps = await db.WorkflowSteps.Where(s => s.VersionId == payload.VersionId).OrderBy(s => s.StepOrder).ToListAsync();
+    foreach (var s in steps)
+    {
+        db.WorkflowStepInstances.Add(new WorkflowStepInstance { InstanceId = inst.InstanceId, StepId = s.StepId, State = s.Required ? "NotStarted" : "NotStarted", DueAt = s.SlaDays.HasValue ? (DateTime?)DateTime.UtcNow.AddDays(s.SlaDays.Value) : null });
+    }
+    await db.SaveChangesAsync();
+
+    return Results.Ok(new { inst.InstanceId });
+});
+
+// DTO for start request
+// StartWorkflowRequest moved to Models/Dto/StartWorkflowRequest.cs
+
+// Get workflow instances for a claim
+app.MapGet("/api/workflow/instances/{claimNumber}", async (string claimNumber, ClaimsPortalDbContext db) =>
+{
+    var list = await db.WorkflowInstances.Where(i => i.ClaimNumber == claimNumber)
+        .Select(i => new { i.InstanceId, i.VersionId, i.ClaimNumber, i.SubClaimId, i.Status, i.StartedAt, i.CompletedAt })
+        .ToListAsync();
+    return Results.Ok(list);
+});
+
+// Get step instances for a workflow instance (includes step metadata)
+app.MapGet("/api/workflow/instances/{instanceId:long}/steps", async (long instanceId, ClaimsPortalDbContext db) =>
+{
+    var list = await db.WorkflowStepInstances
+        .Where(si => si.InstanceId == instanceId)
+        .Join(db.WorkflowSteps, si => si.StepId, s => s.StepId, (si, s) => new
+        {
+            si.StepInstanceId,
+            si.InstanceId,
+            si.StepId,
+            s.Name,
+            s.ResponsibleRole,
+            s.Required,
+            s.AutoComplete,
+            si.State,
+            si.AssignedTo,
+            si.StartedAt,
+            si.CompletedAt,
+            si.DueAt
+        })
+        .OrderBy(x => x.StepId)
+        .ToListAsync();
+
+    return Results.Ok(list);
+});
+
+// Add a note to a step instance (stored as a WorkflowAudit record)
+app.MapPost("/api/workflow/instances/{instanceId:long}/steps/{stepInstanceId:long}/notes", async (long instanceId, long stepInstanceId, NoteDto note, ClaimsPortalDbContext db) =>
+{
+    if (note == null || string.IsNullOrWhiteSpace(note.Text)) return Results.BadRequest("note required");
+    var audit = new WorkflowAudit { UserId = note.PerformedBy ?? "user", Action = "StepNote", Timestamp = DateTime.UtcNow, OldValue = null, NewValue = note.Text, Reason = null };
+    db.WorkflowAudits.Add(audit);
+    await db.SaveChangesAsync();
+    return Results.Ok(audit);
+});
+
+// NoteDto moved to Models/Dto/NoteDto.cs
+
+// Update a step instance state
+app.MapPost("/api/workflow/instances/{instanceId:long}/steps/{stepInstanceId:long}/update", async (long instanceId, long stepInstanceId, string newState, string? performedBy, ClaimsPortalDbContext db) =>
+{
+    var si = await db.WorkflowStepInstances.FirstOrDefaultAsync(s => s.StepInstanceId == stepInstanceId && s.InstanceId == instanceId);
+    if (si == null) return Results.NotFound();
+    var old = si.State;
+    si.State = newState;
+    if (newState == "InProgress") si.StartedAt = DateTime.UtcNow;
+    if (newState == "Completed") si.CompletedAt = DateTime.UtcNow;
+    db.WorkflowAudits.Add(new WorkflowAudit { UserId = performedBy ?? "system", Action = "UpdateStep", Timestamp = DateTime.UtcNow, OldValue = old, NewValue = newState, Reason = null });
+    await db.SaveChangesAsync();
+
+    // trigger rules engine to recalc subclaim/claim status
+    var inst = await db.WorkflowInstances.FirstOrDefaultAsync(i => i.InstanceId == instanceId);
+    if (inst != null && inst.SubClaimId.HasValue)
+    {
+        var wf = app.Services.GetService<WorkflowService>();
+        if (wf != null)
+        {
+            await wf.RecalculateSubClaimStatus(inst.SubClaimId.Value);
+            if (!string.IsNullOrEmpty(inst.ClaimNumber)) await wf.RecalculateClaimStatus(inst.ClaimNumber);
+        }
+    }
+
+    return Results.Ok(si);
+});
+
+// TEMP: Delete a workflow instance and its dependent records (used for maintenance/testing)
+app.MapDelete("/api/workflow/instances/{instanceId:long}", async (long instanceId, ClaimsPortalDbContext db) =>
+{
+    var inst = await db.WorkflowInstances.FirstOrDefaultAsync(i => i.InstanceId == instanceId);
+    if (inst == null) return Results.NotFound();
+
+    // delete dependent rows explicitly in correct order using raw SQL to avoid EF change-tracking ordering issues
+    using var tx = await db.Database.BeginTransactionAsync();
+    await db.Database.ExecuteSqlRawAsync("DELETE FROM WorkflowStepInstances WHERE InstanceId = {0}", instanceId);
+    await db.Database.ExecuteSqlRawAsync("DELETE FROM CoverageDecisions WHERE InstanceId = {0}", instanceId);
+    await db.Database.ExecuteSqlRawAsync("DELETE FROM WorkflowInstances WHERE InstanceId = {0}", instanceId);
+    await tx.CommitAsync();
+
+    return Results.Ok(new { deletedInstanceId = instanceId });
+});
+
+// Dashboard summary: basic operational metrics
+app.MapGet("/api/workflow/dashboard", async (ClaimsPortalDbContext db) =>
+{
+    var byStatus = await db.WorkflowInstances.GroupBy(i => i.Status).Select(g => new { Status = g.Key, Count = g.Count() }).ToListAsync();
+    var awaitingCoverage = await db.WorkflowStepInstances
+        .Where(si => si.State == "NotStarted" || si.State == "Waiting")
+        .Join(db.WorkflowSteps, si => si.StepId, s => s.StepId, (si, s) => new { si.StepInstanceId, s.Name, s.ResponsibleRole })
+        .Where(x => x.Name.Contains("Coverage", StringComparison.OrdinalIgnoreCase))
+        .ToListAsync();
+
+    return Results.Ok(new { byStatus, awaitingCoverageCount = awaitingCoverage.Count });
+});
+
+// Temporary debug endpoint: list sub-claims for a claim (used to create per-subclaim workflows)
+app.MapGet("/api/claims/{claimNumber}/subclaims", async (string claimNumber, ClaimsPortalDbContext db) =>
+{
+    if (string.IsNullOrWhiteSpace(claimNumber)) return Results.BadRequest("claimNumber required");
+    var subs = await db.SubClaims
+        .Where(s => s.ClaimNumber == claimNumber)
+        .Select(s => new { s.SubClaimId, s.FeatureNumber, s.ClaimNumber, SubClaimType = s.ClaimantType })
+        .ToListAsync();
+    return Results.Ok(subs);
+});
+
+// Temporary debug endpoint: list workflow versions with template info
+app.MapGet("/api/workflow/versions", async (ClaimsPortalDbContext db) =>
+{
+    var list = await (from v in db.WorkflowVersions
+                      join t in db.WorkflowTemplates on v.TemplateId equals t.TemplateId
+                      select new { v.VersionId, v.VersionNumber, v.TemplateId, TemplateName = t.Name, ClaimType = t.ClaimType })
+                     .ToListAsync();
+    return Results.Ok(list);
+});
+
+// Vendor search endpoints (query Vendor Master via IVendorSearchService)
+app.MapGet("/api/vendors/search", async (string? term, string? vendorType, IVendorSearchService vendorSearch) =>
+{
+    var list = await vendorSearch.SearchVendorsAsync(term ?? string.Empty, vendorType);
+    return Results.Ok(list);
+});
+
+app.MapGet("/api/vendors/{id:long}", async (long id, IVendorSearchService vendorSearch) =>
+{
+    var v = await vendorSearch.GetVendorByIdAsync(id);
+    if (v == null) return Results.NotFound();
+    return Results.Ok(v);
+});
+
+// Issue an approved payment and post its single financial event atomically.
+app.MapPost("/api/payments/{id:long}/issue", async (
+    long id,
+    ClaimsPortal.Models.Dto.PaymentTransitionDto dto,
+    IPaymentWorkflowService paymentWorkflow,
+    CancellationToken cancellationToken) =>
+{
+    var result = await paymentWorkflow.IssueAsync(id, dto.CreatedBy, cancellationToken);
+    return result.Code switch
+    {
+        PaymentWorkflowResultCode.Success => Results.Ok(new { result.PaymentId, Status = "Issued" }),
+        PaymentWorkflowResultCode.NotFound => Results.NotFound(),
+        PaymentWorkflowResultCode.InvalidAmount => Results.BadRequest("Payment amount must be positive and match the check amount"),
+        PaymentWorkflowResultCode.NoReserve => Results.Conflict("No reserve found for claim/feature/category"),
+        PaymentWorkflowResultCode.InsufficientReserve => Results.Conflict("Insufficient outstanding reserve to issue payment"),
+        PaymentWorkflowResultCode.DuplicatePosting => Results.Conflict("Payment issuance has already been posted"),
+        _ => Results.Conflict("Only approved payments can be issued")
+    };
+})
+    .WithName("IssuePayment")
+    .WithSummary("Issue an approved payment and post one auditable financial event")
+    .Produces(StatusCodes.Status200OK)
+    .Produces(StatusCodes.Status400BadRequest)
+    .Produces(StatusCodes.Status404NotFound)
+    .Produces(StatusCodes.Status409Conflict);
+
+// Admin CRUD for Payment Reasons
+app.MapPost("/api/payments/reasons", async (ClaimsPortal.Models.Dto.PaymentReasonDto dto, ClaimsPortalDbContext db) =>
+{
+    if (dto == null) return Results.BadRequest();
+    var entity = new ClaimsPortal.Data.PaymentReason
+    {
+        CategoryId = dto.CategoryId,
+        ReasonCode = dto.ReasonCode,
+        ReasonName = dto.ReasonName,
+        CreatedOn = DateTimeOffset.UtcNow,
+        IsActive = true
+    };
+    db.PaymentReasons.Add(entity);
+    await db.SaveChangesAsync();
+    return Results.Created($"/api/payments/reasons/{entity.ReasonId}", entity);
+});
+
+app.MapPut("/api/payments/reasons/{id:long}", async (long id, ClaimsPortal.Models.Dto.PaymentReasonDto dto, ClaimsPortalDbContext db) =>
+{
+    var r = await db.PaymentReasons.FirstOrDefaultAsync(x => x.ReasonId == id);
+    if (r == null) return Results.NotFound();
+    r.ReasonCode = dto.ReasonCode;
+    r.ReasonName = dto.ReasonName;
+    r.CategoryId = dto.CategoryId;
+    r.CreatedOn = DateTimeOffset.UtcNow;
+    await db.SaveChangesAsync();
+    return Results.Ok(r);
+});
+
+app.MapDelete("/api/payments/reasons/{id:long}", async (long id, ClaimsPortalDbContext db) =>
+{
+    var r = await db.PaymentReasons.FirstOrDefaultAsync(x => x.ReasonId == id);
+    if (r == null) return Results.NotFound();
+    // Soft delete
+    r.IsActive = false;
+    await db.SaveChangesAsync();
+    return Results.NoContent();
+});
+
+// Admin CRUD for Payment Breakdowns
+app.MapPost("/api/payments/breakdowns", async (ClaimsPortal.Models.Dto.PaymentBreakdownDto dto, ClaimsPortalDbContext db) =>
+{
+    if (dto == null) return Results.BadRequest();
+    var entity = new ClaimsPortal.Data.PaymentBreakdown
+    {
+        ReasonId = dto.ReasonId,
+        BreakdownCode = dto.BreakdownCode,
+        BreakdownName = dto.BreakdownName,
+        CreatedOn = DateTimeOffset.UtcNow,
+        IsActive = true
+    };
+    db.PaymentBreakdowns.Add(entity);
+    await db.SaveChangesAsync();
+    return Results.Created($"/api/payments/breakdowns/{entity.BreakdownId}", entity);
+});
+
+app.MapPut("/api/payments/breakdowns/{id:long}", async (long id, ClaimsPortal.Models.Dto.PaymentBreakdownDto dto, ClaimsPortalDbContext db) =>
+{
+    var b = await db.PaymentBreakdowns.FirstOrDefaultAsync(x => x.BreakdownId == id);
+    if (b == null) return Results.NotFound();
+    b.BreakdownCode = dto.BreakdownCode;
+    b.BreakdownName = dto.BreakdownName;
+    b.ReasonId = dto.ReasonId;
+    b.CreatedOn = DateTimeOffset.UtcNow;
+    await db.SaveChangesAsync();
+    return Results.Ok(b);
+});
+
+app.MapDelete("/api/payments/breakdowns/{id:long}", async (long id, ClaimsPortalDbContext db) =>
+{
+    var b = await db.PaymentBreakdowns.FirstOrDefaultAsync(x => x.BreakdownId == id);
+    if (b == null) return Results.NotFound();
+    b.IsActive = false;
+    await db.SaveChangesAsync();
+    return Results.NoContent();
 });
 
 // --- Letter form endpoints: extract fields, save/load form-data, flatten to final PDF ---

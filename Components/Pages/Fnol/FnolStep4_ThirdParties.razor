@@ -310,6 +310,9 @@
     [Parameter]
     public List<PropertyDamage>? InitialPropertyDamages { get; set; }
 
+    [Parameter]
+    public List<SubClaim>? InitialSubClaims { get; set; }
+
     private ThirdPartyModal? thirdPartyModal;
     private ThirdPartyVehicleModal? thirdPartyVehicleModal;
     private AddInjuredPartyModal? addInjuredPartyModal;
@@ -330,7 +333,8 @@
     protected override async Task OnInitializedAsync()
     {
         NatureOfInjuries = await LookupService.GetNatureOfInjuriesAsync();
-        FeatureCounter = StartingFeatureNumber - 1;
+        ThirdPartySubClaims = InitialSubClaims?.ToList() ?? [];
+        FeatureCounter = Math.Max(StartingFeatureNumber - 1, ThirdPartySubClaims.Select(s => s.FeatureNumber).DefaultIfEmpty(0).Max());
         
         if (InitialThirdParties != null && InitialThirdParties.Count > 0)
         {
@@ -608,11 +612,13 @@
 
     private void RenumberFeatures()
     {
-        for (int i = 0; i < ThirdPartySubClaims.Count; i++)
+        var nextNumber = Math.Max(StartingFeatureNumber,
+            ThirdPartySubClaims.Where(s => s.SubClaimId > 0).Select(s => s.FeatureNumber).DefaultIfEmpty(0).Max() + 1);
+        foreach (var feature in ThirdPartySubClaims.Where(s => s.SubClaimId == 0))
         {
-            ThirdPartySubClaims[i].FeatureNumber = i + StartingFeatureNumber;
+            feature.FeatureNumber = nextNumber++;
         }
-        FeatureCounter = StartingFeatureNumber + ThirdPartySubClaims.Count - 1;
+        FeatureCounter = nextNumber - 1;
     }
 
     private void RemoveThirdParty(string name)

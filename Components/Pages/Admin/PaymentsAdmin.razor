@@ -1,0 +1,67 @@
+@page "/admin/payments"
+@using ClaimsPortal.Models.Dto
+@inject HttpClient Http
+
+<h3>Payments Admin</h3>
+
+<div class="row">
+  <div class="col-md-6">
+    <h5>Payment Reasons</h5>
+    <table class="table table-sm">
+      <thead><tr><th>Code</th><th>Name</th><th></th></tr></thead>
+      <tbody>
+        @foreach(var r in Reasons)
+        {
+          <tr>
+            <td>@r.ReasonCode</td>
+            <td>@r.ReasonName</td>
+            <td><button class="btn btn-sm btn-danger" @onclick="() => DeleteReason(r.ReasonId)">Delete</button></td>
+          </tr>
+        }
+      </tbody>
+    </table>
+  </div>
+
+  <div class="col-md-6">
+    <h5>Breakdowns</h5>
+    <table class="table table-sm">
+      <thead><tr><th>Code</th><th>Name</th><th>Reason</th></tr></thead>
+      <tbody>
+        @foreach(var b in Breakdowns)
+        {
+          <tr>
+            <td>@b.BreakdownCode</td>
+            <td>@b.BreakdownName</td>
+            <td>@(Reasons.FirstOrDefault(r=>r.ReasonId==b.ReasonId)?.ReasonName)</td>
+          </tr>
+        }
+      </tbody>
+    </table>
+  </div>
+</div>
+
+@code {
+  List<PaymentReasonDto> Reasons = new();
+  List<PaymentBreakdownDto> Breakdowns = new();
+
+  protected override async Task OnInitializedAsync()
+  {
+    await LoadReasons();
+    await LoadBreakdowns();
+  }
+
+  async Task LoadReasons()
+  {
+    try { Reasons = await Http.GetFromJsonAsync<List<PaymentReasonDto>>("/api/payments/reasons") ?? new(); } catch { }
+  }
+
+  async Task LoadBreakdowns()
+  {
+    try { Breakdowns = await Http.GetFromJsonAsync<List<PaymentBreakdownDto>>("/api/payments/breakdowns?reasonId=0") ?? new(); } catch { }
+  }
+
+  async Task DeleteReason(long id)
+  {
+    try { var r = await Http.DeleteAsync($"/api/payments/reasons/{id}"); if (r.IsSuccessStatusCode) await LoadReasons(); } catch { }
+  }
+}

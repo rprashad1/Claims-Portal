@@ -1,0 +1,6 @@
+{
+  "name": "Bodily Injury Template",
+  "claimType": "BI",
+  "description": "Bodily Injury workflow",
+  "isActive": true
+}

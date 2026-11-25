@@ -1,0 +1,13 @@
+﻿{
+    "stepId":  20,
+    "versionId":  4,
+    "stepKey":  "MedicalBillsReview",
+    "name":  "Medical Bills Review",
+    "stepOrder":  2,
+    "responsibleRole":  "ClaimsUser",
+    "required":  true,
+    "autoComplete":  false,
+    "slaDays":  null,
+    "blockClosure":  false,
+    "statusTrigger":  null
+}

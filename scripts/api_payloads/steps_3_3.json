@@ -1,0 +1,13 @@
+﻿{
+    "stepId":  5,
+    "versionId":  3,
+    "stepKey":  "CompleteInspection",
+    "name":  "Complete Inspection",
+    "stepOrder":  3,
+    "responsibleRole":  "ClaimsUser",
+    "required":  true,
+    "autoComplete":  false,
+    "slaDays":  null,
+    "blockClosure":  false,
+    "statusTrigger":  null
+}

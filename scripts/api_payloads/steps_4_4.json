@@ -1,0 +1,13 @@
+﻿{
+    "stepId":  22,
+    "versionId":  4,
+    "stepKey":  "PaymentApproval",
+    "name":  "Payment Approval",
+    "stepOrder":  4,
+    "responsibleRole":  "ClaimsUser",
+    "required":  true,
+    "autoComplete":  false,
+    "slaDays":  null,
+    "blockClosure":  false,
+    "statusTrigger":  null
+}

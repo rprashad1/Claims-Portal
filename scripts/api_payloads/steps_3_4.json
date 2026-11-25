@@ -1,0 +1,13 @@
+﻿{
+    "stepId":  6,
+    "versionId":  3,
+    "stepKey":  "ObtainEstimate",
+    "name":  "Obtain Estimate",
+    "stepOrder":  4,
+    "responsibleRole":  "ClaimsUser",
+    "required":  true,
+    "autoComplete":  false,
+    "slaDays":  null,
+    "blockClosure":  false,
+    "statusTrigger":  null
+}

@@ -250,7 +250,8 @@ public class AttorneyInfo
 
 public class SubClaim
 {
-    public int Id { get; set; }
+    public int Id { get; set; } // UI-local selection/removal key only.
+    public long SubClaimId { get; set; } // Persisted identity; zero for a new feature.
     public int FeatureNumber { get; set; } // 1, 2, 3, etc.
     public string Coverage { get; set; } = string.Empty; // BI, PD, PIP, APIP, UM
     public string CoverageLimits { get; set; } = string.Empty; // 100/300, 50,000, etc.

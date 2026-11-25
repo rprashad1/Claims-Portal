@@ -1,0 +1,13 @@
+﻿{
+    "stepId":  15,
+    "versionId":  2,
+    "stepKey":  "SettlementNegotiation",
+    "name":  "Settlement Negotiation",
+    "stepOrder":  5,
+    "responsibleRole":  "ClaimsUser",
+    "required":  true,
+    "autoComplete":  false,
+    "slaDays":  null,
+    "blockClosure":  false,
+    "statusTrigger":  null
+}

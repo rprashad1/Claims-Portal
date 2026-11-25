@@ -1,0 +1,165 @@
+@using System.Globalization
+@inject System.Net.Http.HttpClient Http
+@inject IJSRuntime JS
+@inject NavigationManager Nav
+
+<div class="card mb-3">
+    <div class="card-header bg-white">
+        <div class="d-flex align-items-center justify-content-between">
+            <div>
+                <strong>Workflow Instance</strong>
+                @if (!string.IsNullOrEmpty(DisplayTitle))
+                {
+                    <a class="fw-bold ms-2" href="@GetSubClaimLink()">@DisplayTitle</a>
+                }
+                else
+                {
+                    <small class="text-muted ms-2">Instance @InstanceId @((SubClaimId.HasValue) ? $"(Sub-Claim {SubClaimId})" : string.Empty)</small>
+                }
+            </div>
+        </div>
+    </div>
+    <div class="card-body">
+        @if (steps == null)
+        {
+            <div>Loading steps...</div>
+        }
+        else if (steps.Count == 0)
+        {
+            <div class="text-muted">No steps defined for this version.</div>
+        }
+        else
+        {
+            <div class="workflow-steps d-flex gap-3 flex-wrap">
+                @foreach (var s in steps)
+                {
+                    <div class="workflow-step p-3 @GetStateClass(s.state)">
+                        <div class="d-flex align-items-center justify-content-between">
+                            <div>
+                                <div class="fw-bold">@s.name</div>
+                                <div class="small text-muted">@s.responsibleRole</div>
+                            </div>
+                            <div class="state-badge">@s.state</div>
+                        </div>
+                        <div class="mt-3 d-flex gap-2">
+                            @if (s.state != "InProgress")
+                            {
+                                <button class="btn btn-sm btn-outline-warning" @onclick='() => UpdateState(s.stepInstanceId, "InProgress")'>Start</button>
+                            }
+                            @if (s.state != "Completed")
+                            {
+                                <button class="btn btn-sm btn-outline-success" @onclick='() => UpdateState(s.stepInstanceId, "Completed")'>Complete</button>
+                            }
+                        </div>
+                        <div class="mt-3">
+                            <textarea class="form-control form-control-sm" value="@GetNote(s.stepInstanceId)" @oninput="@(e => SetNote(s.stepInstanceId, ((ChangeEventArgs)e).Value?.ToString()))" placeholder="Add notes..."></textarea>
+                            <div class="mt-1 text-end">
+                                <button class="btn btn-sm btn-secondary" @onclick='() => SaveNote(s.stepInstanceId)'>Save Note</button>
+                            </div>
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+    </div>
+</div>
+
+@code {
+    [Parameter] public long InstanceId { get; set; }
+    [Parameter] public long? VersionId { get; set; }
+    [Parameter] public long? SubClaimId { get; set; }
+    [Parameter] public string? DisplayTitle { get; set; }
+    [Parameter] public string? ClaimNumber { get; set; }
+
+    private string GetSubClaimLink()
+    {
+        if (string.IsNullOrEmpty(ClaimNumber) || !SubClaimId.HasValue) return string.Empty;
+        return $"/claim/{ClaimNumber}#subclaim-{SubClaimId.Value}";
+    }
+
+    private List<WorkflowStepView>? steps;
+    private Dictionary<long, string> notes = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Load();
+    }
+
+    private async Task Load()
+    {
+        steps = await Http.GetFromJsonAsync<List<WorkflowStepView>>($"/api/workflow/instances/{InstanceId}/steps");
+        if (steps == null) steps = new List<WorkflowStepView>();
+        // Ensure notes dictionary has entries for each step instance to avoid KeyNotFound during @bind
+        foreach (var s in steps)
+        {
+            if (!notes.ContainsKey(s.stepInstanceId)) notes[s.stepInstanceId] = string.Empty;
+        }
+    }
+
+    private string GetBg(string state)
+    {
+        return state switch
+        {
+            "Completed" => "#d4edda",
+            "InProgress" => "#fff3cd",
+            "Waiting" => "#cfe2ff",
+            "Overdue" => "#f8d7da",
+            _ => "#f1f3f5"
+        };
+    }
+
+    private string GetStateClass(string state)
+    {
+        return state switch
+        {
+            "Completed" => "Completed",
+            "InProgress" => "InProgress",
+            "Waiting" => "Waiting",
+            "Overdue" => "Overdue",
+            _ => "NotStarted"
+        };
+    }
+
+    private async Task UpdateState(long stepInstanceId, string newState)
+    {
+        var resp = await Http.PostAsync($"/api/workflow/instances/{InstanceId}/steps/{stepInstanceId}/update?newState={Uri.EscapeDataString(newState)}&performedBy=user", null);
+        if (resp.IsSuccessStatusCode) await Load();
+        else await JS.InvokeVoidAsync("alert", "Failed to update state");
+    }
+
+    private async Task SaveNote(long stepInstanceId)
+    {
+        notes.TryGetValue(stepInstanceId, out var text);
+        var dto = new { PerformedBy = "user", Text = text };
+        var resp = await Http.PostAsJsonAsync($"/api/workflow/instances/{InstanceId}/steps/{stepInstanceId}/notes", dto);
+        if (resp.IsSuccessStatusCode) await JS.InvokeVoidAsync("alert", "Note saved");
+        else await JS.InvokeVoidAsync("alert", "Failed to save note");
+    }
+
+    private class WorkflowStepView
+    {
+        public long stepInstanceId { get; set; }
+        public long instanceId { get; set; }
+        public long stepId { get; set; }
+        public string name { get; set; } = string.Empty;
+        public string? responsibleRole { get; set; }
+        public bool required { get; set; }
+        public bool autoComplete { get; set; }
+        public string state { get; set; } = string.Empty;
+        public string? assignedTo { get; set; }
+        public DateTime? startedAt { get; set; }
+        public DateTime? completedAt { get; set; }
+        public DateTime? dueAt { get; set; }
+    }
+
+    private string GetNote(long stepInstanceId)
+    {
+        if (notes.TryGetValue(stepInstanceId, out var v)) return v;
+        return string.Empty;
+    }
+
+    private void SetNote(long stepInstanceId, string? text)
+    {
+        notes[stepInstanceId] = text ?? string.Empty;
+    }
+}

@@ -1,0 +1,122 @@
+@page "/workflow/editor"
+@inject System.Net.Http.HttpClient Http
+
+<h1>Workflow Editor</h1>
+
+<button class="btn btn-primary" @onclick="LoadTemplates">Load Templates</button>
+<a class="btn btn-secondary" href="/workflow">Back to Dashboard</a>
+
+@if (templates == null)
+{
+    <p><em>Loading...</em></p>
+}
+else
+{
+    <table class="table table-sm">
+        <thead><tr><th>Name</th><th>Claim Type</th><th>Active</th></tr></thead>
+        <tbody>
+            @foreach (var t in templates)
+            {
+                <tr>
+                    <td>@t.Name</td>
+                    <td>@t.ClaimType</td>
+                    <td>@t.IsActive</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+}
+
+@code {
+    private List<ClaimsPortal.Data.WorkflowTemplate>? templates;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadTemplates();
+    }
+
+    private async Task LoadTemplates()
+    {
+        templates = await Http.GetFromJsonAsync<List<ClaimsPortal.Data.WorkflowTemplate>>("/api/workflow/templates");
+    }
+}
+
+// Simple creation UI
+<hr />
+<h4>Create Template</h4>
+<input class="form-control" @bind="newTemplateName" placeholder="Name" />
+<input class="form-control" @bind="newTemplateClaimType" placeholder="Claim Type (BI/PD/PIP)" />
+<button class="btn btn-success" @onclick="CreateTemplate">Create</button>
+
+@code {
+    private string newTemplateName = string.Empty;
+    private string newTemplateClaimType = string.Empty;
+
+    private async Task CreateTemplate()
+    {
+        var tpl = new { Name = newTemplateName, ClaimType = newTemplateClaimType, Description = "", IsActive = true, CreatedBy = "user" };
+        var resp = await Http.PostAsJsonAsync("/api/workflow/templates", tpl);
+        if (resp.IsSuccessStatusCode) await LoadTemplates();
+    }
+}
+
+<hr />
+<h4>Create Version</h4>
+<input class="form-control mb-2" @bind="newVersionNotes" placeholder="Notes" />
+<input class="form-control mb-2" @bind="createVersionTemplateId" placeholder="TemplateId" />
+<button class="btn btn-primary" @onclick="CreateVersion">Create Version</button>
+
+<hr />
+<h4>Add Step to Version</h4>
+<input class="form-control mb-2" @bind="stepVersionId" placeholder="VersionId" />
+<input class="form-control mb-2" @bind="stepName" placeholder="Step Name" />
+<input class="form-control mb-2" @bind="stepOrder" placeholder="Order (int)" />
+<input class="form-control mb-2" @bind="stepResponsibleRole" placeholder="Responsible Role" />
+<label class="form-check-label me-2"><input type="checkbox" class="form-check-input" @bind="stepRequired" /> Required</label>
+<label class="form-check-label me-2"><input type="checkbox" class="form-check-input" @bind="stepAutoComplete" /> Auto Complete</label>
+<input class="form-control mb-2" @bind="stepSlaDays" placeholder="SLA Days (int)" />
+<button class="btn btn-success" @onclick="AddStep">Add Step</button>
+
+@code {
+    private string newVersionNotes = string.Empty;
+    private string createVersionTemplateId = string.Empty;
+
+    private long stepVersionId;
+    private string stepName = string.Empty;
+    private int stepOrder = 1;
+    private string stepResponsibleRole = string.Empty;
+    private bool stepRequired = true;
+    private bool stepAutoComplete = false;
+    private int? stepSlaDays;
+
+    private async Task CreateVersion()
+    {
+        if (!int.TryParse(createVersionTemplateId, out var tid)) return;
+        var v = new { TemplateId = tid, VersionNumber = 1, Notes = newVersionNotes, EffectiveDate = DateTime.UtcNow, IsActive = true };
+        var resp = await Http.PostAsJsonAsync("/api/workflow/versions", v);
+        if (resp.IsSuccessStatusCode) await LoadTemplates();
+    }
+
+    private async Task AddStep()
+    {
+        var s = new
+        {
+            VersionId = stepVersionId,
+            StepKey = Guid.NewGuid().ToString(),
+            Name = stepName,
+            StepOrder = stepOrder,
+            ResponsibleRole = stepResponsibleRole,
+            Required = stepRequired,
+            AutoComplete = stepAutoComplete,
+            SlaDays = stepSlaDays,
+            BlockClosure = true,
+            StatusTrigger = (string?)null
+        };
+        var resp = await Http.PostAsJsonAsync("/api/workflow/steps", s);
+        if (resp.IsSuccessStatusCode)
+        {
+            stepName = string.Empty;
+            StateHasChanged();
+        }
+    }
+}

@@ -103,24 +103,27 @@
         case 3:
             <FnolStep3_DriverAndInjury @ref="step3Component" 
                                        OnNext="GoToStep4" 
-                                       OnPrevious="GoToStep2"
+                                       OnPrevious="@(() => NavigateToStep(2))"
                                        InitialDriver="CurrentClaim.Driver"
                                        InitialDriverInjury="CurrentClaim.DriverInjury"
                                        InitialDriverAttorney="CurrentClaim.DriverAttorney"
-                                       InitialPassengers="CurrentClaim.Passengers" />
+                                       InitialPassengers="CurrentClaim.Passengers"
+                                       StartingFeatureNumber="@GetNextFeatureNumber()"
+                                       InitialSubClaims="CurrentClaim.SubClaims.Where(IsDriverFeature).ToList()" />
             break;
         case 4:
             <FnolStep4_ThirdParties @ref="step4Component" 
                                    OnNext="GoToStep5" 
-                                   OnPrevious="GoToStep3" 
+                                   OnPrevious="@(() => NavigateToStep(3))"
                                    HasPropertyDamage="@(CurrentClaim.LossDetails.HasPropertyDamage || (CurrentClaim.PropertyDamages != null && CurrentClaim.PropertyDamages.Count > 0))" 
                                    StartingFeatureNumber="@GetNextFeatureNumber()"
                                    InitialThirdParties="CurrentClaim.ThirdParties"
-                                   InitialPropertyDamages="CurrentClaim.PropertyDamages" />
+                                   InitialPropertyDamages="CurrentClaim.PropertyDamages"
+                                   InitialSubClaims="CurrentClaim.SubClaims.Where(s => !IsDriverFeature(s)).ToList()" />
             break;
         case 5:
             <FnolStep5_ReviewAndSave @ref="step5Component" 
-                                    OnPrevious="GoToStep4" 
+                                    OnPrevious="@(() => NavigateToStep(4))"
                                     OnSave="SubmitClaim" 
                                     ClaimData="CurrentClaim" />
             break;
@@ -265,6 +268,9 @@
             : 1;
     }
 
+    private static bool IsDriverFeature(ClaimsPortal.Models.SubClaim feature) =>
+        feature.ClaimType is "InsuredDriver" or "InsuredPassenger" or "Driver" or "Passenger";
+
     private void GoToSearch()
     {
         NavigationManager.NavigateTo("/fnol");
@@ -272,12 +278,19 @@
 
     private async Task NavigateToStep(int targetStep)
     {
-        // Save current step data before navigating
-        CollectCurrentStepData();
-        
         // Only allow navigation to visited steps
         if (targetStep <= MaxVisitedStep)
         {
+            if (targetStep > CurrentStep)
+            {
+                if (!await SaveCurrentPageDraft())
+                    return;
+            }
+            else
+            {
+                CollectCurrentStepData();
+            }
+
             CurrentStep = targetStep;
         }
     }
@@ -307,7 +320,8 @@
                 CurrentClaim.Status = "CIQ";
             }
             
-            await SaveCurrentPageDraft();
+            if (!await SaveCurrentPageDraft())
+                return;
             CurrentStep = 2;
             MaxVisitedStep = Math.Max(MaxVisitedStep, 2);
         }
@@ -343,7 +357,8 @@
                 };
             }
             
-            await SaveCurrentPageDraft();
+            if (!await SaveCurrentPageDraft())
+                return;
             CurrentStep = 3;
             MaxVisitedStep = Math.Max(MaxVisitedStep, 3);
         }
@@ -353,19 +368,8 @@
     {
         if (step3Component != null && await step3Component.ValidateAsync())
         {
-            CurrentClaim.Driver = step3Component.GetDriver();
-            CurrentClaim.DriverInjury = step3Component.GetDriverInjury();
-            CurrentClaim.DriverAttorney = step3Component.GetDriverAttorney();
-            CurrentClaim.Passengers = step3Component.GetPassengers();
-            
-            // Clear and rebuild sub-claims
-            CurrentClaim.SubClaims.Clear();
-            var driverSubClaims = step3Component.GetDriverSubClaims();
-            CurrentClaim.SubClaims.AddRange(driverSubClaims);
-            var passengerSubClaims = step3Component.GetPassengerSubClaims();
-            CurrentClaim.SubClaims.AddRange(passengerSubClaims);
-            
-            await SaveCurrentPageDraft();
+            if (!await SaveCurrentPageDraft())
+                return;
             CurrentStep = 4;
             MaxVisitedStep = Math.Max(MaxVisitedStep, 4);
         }
@@ -375,24 +379,21 @@
     {
         if (step4Component != null && await step4Component.ValidateAsync())
         {
-            CurrentClaim.ThirdParties = step4Component.GetThirdParties();
-            CurrentClaim.PropertyDamages = step4Component.GetPropertyDamages();
-            var thirdPartySubClaims = step4Component.GetThirdPartySubClaims();
-            CurrentClaim.SubClaims.AddRange(thirdPartySubClaims);
-            
-            await SaveCurrentPageDraft();
+            if (!await SaveCurrentPageDraft())
+                return;
             CurrentStep = 5;
             MaxVisitedStep = Math.Max(MaxVisitedStep, 5);
         }
     }
 
-    private async Task SaveCurrentPageDraft()
+    private async Task<bool> SaveCurrentPageDraft()
     {
         try
         {
             IsSaving = true;
             SaveMode = "page";
             ErrorMessage = null;
+            SuccessMessage = null;
 
             // Collect current step data
             CollectCurrentStepData();
@@ -408,11 +409,13 @@
             await DatabaseClaimService.SaveFnolDraftWithDetailsAsync(request);
             IsDraft = true;
             SuccessMessage = $"Progress saved for FNOL: {CurrentFnolNumber}";
+            return true;
         }
         catch (Exception ex)
         {
             Console.WriteLine($"Error saving draft: {ex.Message}");
             ErrorMessage = "Error saving progress. Please try again.";
+            return false;
         }
         finally
         {
@@ -472,6 +475,8 @@
                     CurrentClaim.DriverInjury = step3Component.GetDriverInjury();
                     CurrentClaim.DriverAttorney = step3Component.GetDriverAttorney();
                     CurrentClaim.Passengers = step3Component.GetPassengers();
+                    CurrentClaim.SubClaims.RemoveAll(IsDriverFeature);
+                    CurrentClaim.SubClaims.AddRange(step3Component.GetDriverSubClaims());
                 }
                 break;
             case 4:
@@ -479,6 +484,8 @@
                 {
                     CurrentClaim.ThirdParties = step4Component.GetThirdParties();
                     CurrentClaim.PropertyDamages = step4Component.GetPropertyDamages();
+                    CurrentClaim.SubClaims.RemoveAll(s => !IsDriverFeature(s));
+                    CurrentClaim.SubClaims.AddRange(step4Component.GetThirdPartySubClaims());
                 }
                 break;
         }

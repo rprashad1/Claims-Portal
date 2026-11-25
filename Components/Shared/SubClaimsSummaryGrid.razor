@@ -58,17 +58,10 @@
                     </div>
 
                     <div class="action-icon-group text-center">
-                        <button class="btn btn-link p-0" @onclick="@(() => PerformAction("LossPayment"))" title="Loss Payment">
-                            <i class="bi bi-cash-stack" style="font-size: 1.3rem; color: #27ae60;"></i>
+                        <button class="btn btn-link p-0" @onclick="@(() => PerformAction("Payment"))" title="Payment">
+                            <i class="bi bi-wallet-fill" style="font-size: 1.3rem; color: #27ae60;"></i>
                         </button>
-                        <div class="action-label">Loss<br/>Payment</div>
-                    </div>
-
-                    <div class="action-icon-group text-center">
-                        <button class="btn btn-link p-0" @onclick="@(() => PerformAction("ExpensePayment"))" title="Expense Payment">
-                            <i class="bi bi-cash-coin" style="font-size: 1.3rem; color: #27ae60;"></i>
-                        </button>
-                        <div class="action-label">Expense<br/>Payment</div>
+                        <div class="action-label">Payment</div>
                     </div>
 
                     <div class="action-icon-group text-center">
@@ -249,6 +242,12 @@
 <!-- Close/Reopen Feature Modal -->
 <CloseReopenFeatureModal @ref="closeReopenModal" OnActionCompleted="HandleCloseReopenCompleted" />
 
+<!-- Payment Modal (used for Loss/Expense Payment actions) -->
+<PaymentModal Visible="@IsPaymentModalVisible" VisibleChanged="@(EventCallback.Factory.Create<bool>(this, async (visible) => { IsPaymentModalVisible = visible; if (!visible) { SelectedSubClaims.Clear(); await OnSubClaimStatusChanged.InvokeAsync(); } }))" ClaimNumber="@ClaimNumber" SubClaimId="@PaymentModalSubClaimId" />
+
+<!-- Reserve Setup Modal (used for Loss/Expense Reserve actions) -->
+<ReserveSetupModal Visible="@IsReserveModalVisible" VisibleChanged="@(EventCallback.Factory.Create<bool>(this, v => IsReserveModalVisible = v))" ClaimNumber="@ClaimNumber" SubClaimId="@ReserveModalSubClaimId" FeatureLabel="@ReserveModalFeatureLabel" ReserveType="@ReserveModalType" OnSaved="@(EventCallback.Factory.Create(this, async () => await OnSubClaimStatusChanged.InvokeAsync()))" />
+
 <style>
     .action-icons-bar {
         border: 1px solid #dee2e6;
@@ -367,6 +366,10 @@
 @code {
     [Parameter]
     public List<SubClaim> SubClaims { get; set; } = [];
+
+    // Optional claim number (used when opening payment modal)
+    [Parameter]
+    public string? ClaimNumber { get; set; }
     
     [Parameter]
     public EventCallback OnSubClaimStatusChanged { get; set; }
@@ -457,7 +460,7 @@
             // Update local status for immediate UI feedback
             foreach (var id in result.AffectedSubClaimIds)
             {
-                var subClaim = SubClaims.FirstOrDefault(s => s.Id == id);
+                var subClaim = SubClaims.FirstOrDefault(s => s.SubClaimId == id);
                 if (subClaim != null)
                 {
                     subClaim.Status = result.IsCloseOperation ? "Closed" : "Reopened";
@@ -492,8 +495,45 @@
         // Actions would be implemented based on the action type
         Console.WriteLine($"Action: {action}, SubClaims: {string.Join(",", SelectedSubClaims)}");
         
-        // TODO: Open respective modal dialogs for each action
+        // Open payment modal for payment actions
+        if (action == "Payment")
+        {
+            // open modal for first selected sub-claim
+            var first = selectedClaims.FirstOrDefault();
+            if (first != null)
+            {
+                PaymentModalSubClaimId = first.SubClaimId;
+                IsPaymentModalVisible = true;
+            }
+            return;
+        }
+
+        // Open reserve setup modal for reserve actions
+        if (action == "LossReserve" || action == "ExpenseReserve")
+        {
+            var first = selectedClaims.FirstOrDefault();
+            if (first != null)
+            {
+                ReserveModalSubClaimId = first.SubClaimId;
+                ReserveModalType = action == "LossReserve" ? "Loss" : "Expense";
+                ReserveModalFeatureLabel = $"{first.FeatureNumber:00} {first.Coverage} - {first.ClaimantName}";
+                IsReserveModalVisible = true;
+            }
+            return;
+        }
+
+        // TODO: Open respective modal dialogs for other actions
     }
+
+    // Payment modal state
+    private bool IsPaymentModalVisible { get; set; } = false;
+    private long? PaymentModalSubClaimId { get; set; }
+
+    // Reserve setup modal state
+    private bool IsReserveModalVisible { get; set; } = false;
+    private long? ReserveModalSubClaimId { get; set; }
+    private string ReserveModalType { get; set; } = "Loss";
+    private string ReserveModalFeatureLabel { get; set; } = "";
 
     private void ChangePage(int page)
     {

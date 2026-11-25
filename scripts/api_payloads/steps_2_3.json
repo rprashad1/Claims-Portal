@@ -1,0 +1,13 @@
+﻿{
+    "stepId":  13,
+    "versionId":  2,
+    "stepKey":  "InjuryDocumentation",
+    "name":  "Injury Documentation",
+    "stepOrder":  3,
+    "responsibleRole":  "ClaimsUser",
+    "required":  true,
+    "autoComplete":  false,
+    "slaDays":  null,
+    "blockClosure":  false,
+    "statusTrigger":  null
+}

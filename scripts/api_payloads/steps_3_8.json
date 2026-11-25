@@ -1,0 +1,13 @@
+﻿{
+    "stepId":  10,
+    "versionId":  3,
+    "stepKey":  "CloseSubclaim",
+    "name":  "Close Subclaim",
+    "stepOrder":  8,
+    "responsibleRole":  "ClaimsUser",
+    "required":  true,
+    "autoComplete":  false,
+    "slaDays":  null,
+    "blockClosure":  false,
+    "statusTrigger":  null
+}

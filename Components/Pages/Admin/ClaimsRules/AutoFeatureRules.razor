@@ -1,0 +1,142 @@
+@page "/admin/claims-rules/auto-feature-rules"
+@rendermode InteractiveServer
+@attribute [Authorize(Policy = ClaimsRulesPolicies.View)]
+@inject ClaimsRulesService Rules
+@inject ILogger<AutoFeatureRules> Logger
+
+<PageTitle>Auto Feature Rules</PageTitle>
+<div class="container-fluid py-4">
+    <h1>Auto Feature Rules</h1>
+    <AuthorizeView Policy="@ClaimsRulesPolicies.View"><p class="text-muted">Claims Rules Windows account: @context.User.Identity?.Name</p></AuthorizeView>
+    <p>Current versioned definitions for testing only. No features, reserves, or payments are created.</p>
+    <a class="btn btn-outline-secondary mb-3" href="/admin/claims-rules/rule-preview">Rule Preview</a>
+    <a class="btn btn-outline-secondary mb-3" href="/admin/claims-rules/rule-test">Rule Test</a>
+    @if (Error != null) { <div class="alert alert-danger" role="alert">@Error</div> }
+    <AuthorizeView Policy="@ClaimsRulesPolicies.Administer"><button class="btn btn-primary mb-3" disabled="@Busy" @onclick="Create">Create Rule</button></AuthorizeView>
+    <div class="card card-body mb-3">
+        <ProgramSelect @bind-Value="ProgramFilter" Disabled="Busy" />
+        <div class="d-flex gap-2">
+            <label>Rule Code Search <input class="form-control" maxlength="150" @bind="Search" /></label>
+            <label>Status <select class="form-select" @bind="Filter">@foreach (var s in Enum.GetValues<RuleStatus>()) { <option value="@s">@s</option> }</select></label>
+            <button class="btn btn-outline-primary align-self-end" disabled="@Busy" @onclick="SearchAsync">Search / Filter</button>
+        </div>
+    </div>
+    @if (Busy) { <p role="status">Loading / saving...</p> }
+    @if (List != null)
+    {
+        <p>@List.Total rules. Status as of @List.AsOfUtc.ToString("u"). Lower priority numbers sort first; all matching outputs remain additive.</p>
+        <div class="table-responsive"><table class="table table-hover">
+            <thead><tr><th>Rule / Program ID</th><th>Party / Feature</th><th>Flags / Cause</th><th>Priority / Version</th><th>Status / Dates UTC</th><th>Audit</th><th>Actions</th></tr></thead>
+            <tbody>@foreach (var r in List.Items)
+            {
+                <tr><td>@r.RuleCode<br />@r.CoverageProgramId</td><td>@r.PartyType<br />@r.FeatureType</td>
+                    <td>Injury: @Flag(r.InjuryFlag)<br />Property: @Flag(r.PropertyDamageFlag)<br />Vehicle: @Flag(r.VehicleDamageFlag)<br />@r.Cause</td>
+                    <td>@r.Priority / v@r.RuleVersion</td><td>@ClaimsRulesService.Status(r, List.AsOfUtc)<br />@r.EffectiveDate.ToString("u")<br />@r.ExpirationDate?.ToString("u")</td>
+                    <td>@r.ModifiedBy<br />@r.ModifiedDate.ToString("u")</td>
+                    <td><button class="btn btn-sm btn-outline-secondary" disabled="@Busy" @onclick="() => HistoryAsync(r.AutoFeatureRuleId)">History</button>
+                        <AuthorizeView Policy="@ClaimsRulesPolicies.Administer">
+                            <button class="btn btn-sm btn-outline-primary" disabled="@(Busy || ClaimsRulesService.Status(r, List.AsOfUtc) == RuleStatus.Expired)" @onclick="() => Edit(r)">Edit</button>
+                            <button class="btn btn-sm btn-outline-warning" disabled="@(Busy || ClaimsRulesService.Status(r, List.AsOfUtc) == RuleStatus.Expired)" @onclick="() => ShowExpire(r)">Expire</button>
+                        </AuthorizeView>
+                    </td></tr>
+            }</tbody>
+        </table></div>
+        @if (List.Total == 0) { <p>No rules match these filters.</p> }
+        <button class="btn btn-outline-secondary" disabled="@(Busy || Page == 1)" @onclick="Previous">Previous</button>
+        <span>Page @Page</span>
+        <button class="btn btn-outline-secondary" disabled="@(Busy || Page * 25 >= List.Total)" @onclick="Next">Next</button>
+    }
+    @if (Form != null)
+    {
+        <section class="card mt-3"><div class="card-body">
+            <h2 class="h4">@(EditingId == 0 ? "Create Rule" : "Edit Rule")</h2>
+            <p>Create separate rules for PIP and BI. Use the relevant positive flag; unrelated flags are Any.</p>
+            <EditForm Model="Form" OnValidSubmit="SaveAsync" FormName="auto-feature-rule">
+                <DataAnnotationsValidator /><ValidationSummary />
+                <fieldset disabled="@Busy"><div class="row g-3">
+                    <div class="col-md-6"><ProgramSelect @bind-Value="Form.CoverageProgramId" Disabled="@(Busy || EditingId != 0)" /></div>
+                    <div class="col-md-6"><label>Rule Code <InputText class="form-control" @bind-Value="Form.RuleCode" disabled="@(EditingId != 0)" /></label></div>
+                    <div class="col-md-4"><label>Party Type <InputSelect class="form-select" @bind-Value="Form.PartyType">@foreach (var p in Enum.GetValues<PartyType>()) { <option value="@p">@p</option> }</InputSelect></label></div>
+                    <div class="col-md-4"><label>Feature Type <InputSelect class="form-select" @bind-Value="Form.FeatureType">@foreach (var f in Enum.GetValues<FeatureType>()) { <option value="@f">@f</option> }</InputSelect></label></div>
+                    <div class="col-md-4"><label>Priority <InputNumber class="form-control" @bind-Value="Form.Priority" /></label></div>
+                    <div class="col-md-4"><label>Injury Flag <InputSelect class="form-select" @bind-Value="Form.InjuryFlag"><option value="">Any</option><option value="true">Yes</option><option value="false">No</option></InputSelect></label></div>
+                    <div class="col-md-4"><label>Property Damage Flag <InputSelect class="form-select" @bind-Value="Form.PropertyDamageFlag"><option value="">Any</option><option value="true">Yes</option><option value="false">No</option></InputSelect></label></div>
+                    <div class="col-md-4"><label>Vehicle Damage Flag <InputSelect class="form-select" @bind-Value="Form.VehicleDamageFlag"><option value="">Any</option><option value="true">Yes</option><option value="false">No</option></InputSelect></label></div>
+                    <div class="col-md-4"><label>Physical Cause <InputSelect class="form-select" @bind-Value="Form.Cause"><option value="">Not applicable</option>@foreach (var c in Enum.GetValues<PhysicalDamageCause>()) { <option value="@c">@c</option> }</InputSelect></label></div>
+                    <div class="col-md-4"><label>Effective date UTC <InputDate class="form-control" Type="InputDateType.DateTimeLocal" @bind-Value="Form.EffectiveDate" /></label></div>
+                    <div class="col-md-4"><label>Exclusive expiration UTC <InputDate class="form-control" Type="InputDateType.DateTimeLocal" @bind-Value="Form.ExpirationDate" /></label></div>
+                    <div class="col-md-4"><label><InputCheckbox @bind-Value="Form.IsActive" /> IsActive (enabled for synthetic resolution)</label></div>
+                    <div class="col-12"><label>Change Reason <InputTextArea class="form-control" @bind-Value="Form.ChangeReason" /></label></div>
+                </div><button class="btn btn-primary mt-3" type="submit">Save New Version</button><button class="btn btn-secondary mt-3 ms-2" type="button" @onclick="Cancel">Cancel</button></fieldset>
+            </EditForm>
+        </div></section>
+    }
+    @if (Expiring != null)
+    {
+        <section class="card mt-3"><div class="card-body">
+            <h2 class="h4">Expire @Expiring.RuleCode</h2><p>Blank date means Expire Now. No existing claim features are changed.</p>
+            <label>Exclusive expiration UTC <input class="form-control" type="datetime-local" @bind="ExpireDate" /></label>
+            <label>Change Reason <textarea class="form-control" maxlength="1000" @bind="ExpireReason"></textarea></label>
+            <button class="btn btn-warning" disabled="@Busy" @onclick="ExpireAsync">Confirm Expiration</button>
+            <button class="btn btn-secondary" disabled="@Busy" @onclick="Cancel">Cancel</button>
+        </div></section>
+    }
+    <HistoryPanel Items="History" Page="HistoryPage" Total="HistoryTotal" Busy="Busy" Previous="HistoryPrevious" Next="HistoryNext" Close="CloseHistory" />
+</div>
+
+@code {
+    private RulesPage<AutoFeatureRule>? List;
+    private string Search = "";
+    private long ProgramFilter;
+    private RuleStatus Filter = RuleStatus.All;
+    private int Page = 1;
+    private bool Busy;
+    private string? Error;
+    private FeatureRuleInput? Form;
+    private long EditingId;
+    private Guid Token, Operation;
+    private AutoFeatureRule? Expiring;
+    private DateTime? ExpireDate;
+    private string ExpireReason = "";
+    private IReadOnlyList<RuleHistoryRecord> History = [];
+    private long HistoryId;
+    private int HistoryPage = 1, HistoryTotal;
+    private static string Flag(bool? flag) => flag.HasValue ? flag.Value ? "Yes" : "No" : "Any";
+    protected override Task OnInitializedAsync() => LoadAsync();
+    private Task<RulesPage<AutoFeatureRule>> Query() => Rules.RulesAsync(Search, ProgramFilter > 0 ? ProgramFilter : null, Filter, Page);
+    private Task LoadAsync() => Run(async () => List = await Query());
+    private async Task SearchAsync() { Page = 1; await LoadAsync(); }
+    private async Task Previous() { Page--; await LoadAsync(); }
+    private async Task Next() { Page++; await LoadAsync(); }
+    private void Create() { Cancel(); Form = new() { CoverageProgramId = ProgramFilter }; Operation = Guid.NewGuid(); }
+    private void Edit(AutoFeatureRule r)
+    {
+        Cancel(); EditingId = r.AutoFeatureRuleId; Token = r.ConcurrencyToken; Operation = Guid.NewGuid();
+        Form = new() { CoverageProgramId = r.CoverageProgramId, RuleCode = r.RuleCode, PartyType = r.PartyType,
+            InjuryFlag = r.InjuryFlag, PropertyDamageFlag = r.PropertyDamageFlag, VehicleDamageFlag = r.VehicleDamageFlag,
+            Cause = r.Cause, FeatureType = r.FeatureType, Priority = r.Priority, IsActive = r.IsActive,
+            EffectiveDate = r.EffectiveDate.UtcDateTime, ExpirationDate = r.ExpirationDate?.UtcDateTime };
+    }
+    private Task SaveAsync() => Run(async () => { await Rules.SaveRuleAsync(Form!, Operation, EditingId, Token); Cancel(); List = await Query(); });
+    private void ShowExpire(AutoFeatureRule r) { Cancel(); Expiring = r; Operation = Guid.NewGuid(); }
+    private Task ExpireAsync() => Run(async () =>
+    {
+        await Rules.ExpireRuleAsync(Expiring!.AutoFeatureRuleId, Expiring.ConcurrencyToken, Operation,
+            ExpireDate.HasValue ? ClaimsRulesService.Utc(ExpireDate.Value) : null, ExpireReason);
+        Cancel(); List = await Query();
+    });
+    private void Cancel() { Form = null; Expiring = null; EditingId = 0; ExpireDate = null; ExpireReason = ""; }
+    private Task HistoryAsync(long id) { HistoryId = id; HistoryPage = 1; return LoadHistory(); }
+    private Task LoadHistory() => Run(async () => { var result = await Rules.RuleHistoryAsync(HistoryId, HistoryPage); History = result.Items; HistoryTotal = result.Total; });
+    private async Task HistoryPrevious() { HistoryPage--; await LoadHistory(); }
+    private async Task HistoryNext() { HistoryPage++; await LoadHistory(); }
+    private void CloseHistory() { History = []; }
+    private async Task Run(Func<Task> action)
+    {
+        if (Busy) return;
+        Busy = true; Error = null;
+        try { await action(); }
+        catch (Exception ex) { Logger.LogError(ex, "Auto Feature Rules operation failed"); Error = ex is ClaimsRulesException or UnauthorizedAccessException ? ex.Message : "Unable to complete the operation. Contact support; no successful result is assumed."; }
+        finally { Busy = false; }
+    }
+}

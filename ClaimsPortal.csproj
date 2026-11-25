@@ -20,10 +20,19 @@
   <!-- Exclude test files from the web project compile items so test projects can build them separately -->
   <ItemGroup>
     <Compile Remove="Tests\**\*.cs" />
+    <Compile Remove="publish\**\*.cs;publish_app\**\*.cs" />
+    <Content Remove="Tests\**\bin\**;Tests\**\obj\**;publish\**;publish_app\**" />
   </ItemGroup>
 
   <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.Negotiate" Version="10.0.15" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.SqlServer" Version="10.0.1" />
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.1"> 
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Tools" Version="10.0.1"> 
+      <PrivateAssets>all</PrivateAssets>
+    </PackageReference>
     <PackageReference Include="Microsoft.Playwright" Version="1.46.0" />
     <PackageReference Include="itext7" Version="7.2.6" />
   </ItemGroup>

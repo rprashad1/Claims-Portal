@@ -615,6 +615,12 @@
     [Parameter]
     public List<InsuredPassenger>? InitialPassengers { get; set; }
 
+    [Parameter]
+    public List<SubClaim>? InitialSubClaims { get; set; }
+
+    [Parameter]
+    public int StartingFeatureNumber { get; set; } = 1;
+
     private PassengerModal? passengerModal;
     private FeatureCreationModal? featureCreationModal;
     private AttorneySearchModal? driverAttorneySearchModal;
@@ -642,6 +648,8 @@
     protected override async Task OnInitializedAsync()
     {
         NatureOfInjuries = await LookupService.GetNatureOfInjuriesAsync();
+        DriverSubClaims = InitialSubClaims?.ToList() ?? [];
+        FeatureCounter = Math.Max(StartingFeatureNumber - 1, DriverSubClaims.Select(s => s.FeatureNumber).DefaultIfEmpty(0).Max());
         
         if (InitialDriver != null && !string.IsNullOrEmpty(InitialDriver.Name))
         {
@@ -835,8 +843,8 @@
 
     private void OnFeatureCreated(SubClaim feature)
     {
-        feature.Id = ++FeatureCounter;
-        feature.FeatureNumber = FeatureCounter;
+        feature.Id = DriverSubClaims.Select(s => s.Id).DefaultIfEmpty(0).Max() + 1;
+        feature.FeatureNumber = ++FeatureCounter;
         DriverSubClaims.Add(feature);
     }
 

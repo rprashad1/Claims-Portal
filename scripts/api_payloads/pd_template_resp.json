@@ -1,0 +1,9 @@
+﻿{
+    "templateId":  3,
+    "name":  "Property Damage Template",
+    "claimType":  "PD",
+    "description":  "Property Damage workflow",
+    "isActive":  true,
+    "createdBy":  "",
+    "createdAt":  "2026-07-24T16:14:07.8628537Z"
+}

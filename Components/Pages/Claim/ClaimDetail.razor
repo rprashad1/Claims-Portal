@@ -1,6 +1,8 @@
 @page "/claim/{ClaimNumber}"
 @using ClaimsPortal.Models
+@using ClaimsPortal.Components.Pages.Workflow
 @using ClaimsPortal.Services
+@using System.Linq
 @using ClaimsPortal.Data
 @using ClaimsPortal.Components.Modals
 @using ClaimsPortal.Components.Shared
@@ -12,9 +14,11 @@
 @inject ILogger<ClaimDetail> Logger
 @inject ClaimsPortal.Services.LetterService LetterService
 @inject ClaimsPortal.Services.LetterConfigStore ConfigStore
+@inject System.Net.Http.HttpClient Http
 @using Microsoft.EntityFrameworkCore
 @using System.IO
 @inject ClaimsPortal.Data.ClaimsPortalDbContext Db
+@inject ClaimsPortal.Services.WorkflowService WorkflowService
 @rendermode InteractiveServer
 
 <div class="container-fluid py-4">
@@ -45,6 +49,7 @@
     }
     else if (Claim != null)
     {
+        
         <!-- Claim Header Summary -->
         <div class="row mb-4">
             <div class="col-12">
@@ -80,6 +85,8 @@
                     </div>
                 </div>
             </div>
+
+    
         </div>
 
         <!-- Navigation Tabs -->
@@ -127,6 +134,11 @@
             <li class="nav-item" role="presentation">
                 <button class="nav-link @(ActiveTab == "letters" ? "active" : "")" @onclick="@(() => SetActiveTab("letters"))" type="button">
                     <i class="bi bi-envelope"></i> Letters
+                </button>
+            </li>
+            <li class="nav-item" role="presentation">
+                <button class="nav-link @(ActiveTab == "workflow" ? "active" : "")" @onclick="@(() => SetActiveTab("workflow"))" type="button">
+                    <i class="bi bi-gear"></i> Workflow
                 </button>
             </li>
         </ul>
@@ -187,7 +199,7 @@
                                             <option value="">-- select --</option>
                                             @foreach (var s in (Claim.SubClaims ?? Enumerable.Empty<Models.SubClaim>()))
                                             {
-                                                <option value="@s.Id">Feature @s.FeatureNumber - @(s.Coverage ?? string.Empty) (@(s.ClaimType ?? string.Empty))</option>
+                                                <option value="@s.SubClaimId">Feature @s.FeatureNumber - @(s.Coverage ?? string.Empty) (@(s.ClaimType ?? string.Empty))</option>
                                             }
                                         </select>
                                     </div>
@@ -215,6 +227,65 @@
                                     }
                                 </div>
                             </div>
+                        </div>
+                    </div>
+                </div>
+            }
+
+            @if (ActiveTab == "workflow")
+            {
+                <div class="tab-pane fade show active">
+                    <div class="card mb-3">
+                        <div class="card-header bg-light d-flex justify-content-between align-items-center">
+                            <h6 class="mb-0"><i class="bi bi-gear me-2"></i>Workflow</h6>
+                            <div>
+                                <a class="btn btn-sm btn-primary me-2" href="/workflow/editor">Open Editor</a>
+                                <button class="btn btn-sm btn-outline-primary" @onclick="StartWorkflowInstance">Start Workflow</button>
+                            </div>
+                        </div>
+                        <div class="card-body">
+                            <p><strong>Claim Health:</strong> <span class="badge bg-info">@ClaimHealth</span></p>
+                            <h6>Instances</h6>
+                            @if (WorkflowInstances == null)
+                            {
+                                <p><em>Loading...</em></p>
+                            }
+                            else if (Claim.SubClaims == null || Claim.SubClaims.Count == 0)
+                            {
+                                <p class="text-muted">No sub-claims for this claim.</p>
+                            }
+                            else
+                            {
+                                <div>
+                                    @foreach (var sc in (Claim.SubClaims ?? Enumerable.Empty<Models.SubClaim>()).OrderBy(s => s.FeatureNumber))
+                                    {
+                                        var inst = WorkflowInstances.Where(w => w.SubClaimId == sc.SubClaimId).OrderByDescending(w => w.StartedAt).FirstOrDefault();
+                                        // Format feature number as two digits
+                                        var feat = sc.FeatureNumber.ToString("D2");
+                                        var cov = string.IsNullOrWhiteSpace(sc.Coverage) ? "UNK" : sc.Coverage;
+                                        var claimant = string.IsNullOrWhiteSpace(sc.ClaimantName) ? "Unknown" : sc.ClaimantName;
+                                        var title = $"{feat}-{cov}-{claimant}";
+                                            if (inst != null)
+                                            {
+                                                <WorkflowInstancePanel InstanceId="@(inst.InstanceId)" VersionId="@( (long?)inst.VersionId )" SubClaimId="@( (long?)inst.SubClaimId )" DisplayTitle="@title" ClaimNumber="@Claim.ClaimNumber" />
+                                            }
+                                            else
+                                            {
+                                                <div class="card mb-2">
+                                                    <div class="card-body d-flex justify-content-between align-items-center">
+                                                        <div>
+                                                            <strong>@title</strong>
+                                                            <div class="text-muted small">No workflow instance exists for this feature.</div>
+                                                        </div>
+                                                        <div>
+                                                            <button class="btn btn-sm btn-outline-primary" @onclick="async () => StartWorkflowForSub(sc.SubClaimId)">Start Workflow for Feature</button>
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            }
+                                    }
+                                </div>
+                            }
                         </div>
                     </div>
                 </div>
@@ -1132,7 +1203,7 @@
             @if (ActiveTab == "financials")
             {
                 <div class="tab-pane fade show active">
-                    <FinancialsPanel SubClaims="@Claim.SubClaims" />
+                    <FinancialsPanel SubClaims="@Claim.SubClaims" ClaimNumber="@Claim.ClaimNumber" />
                 </div>
             }
 
@@ -1201,6 +1272,8 @@
                 // load rules from database and generated files for this claim
                 Rules = await Db.LetterGenAdminRules.Where(r => r.IsActive).OrderBy(r => r.Priority).ToListAsync();
                 await LoadClaimFiles();
+                // load workflow info for this claim
+                await LoadWorkflowInfo();
             }
         }
         catch (Exception ex)
@@ -1260,6 +1333,45 @@
         StateHasChanged();
     }
 
+    // Workflow info
+    private string ClaimHealth = "Unknown";
+    private List<WorkflowInstance> WorkflowInstances = new();
+
+    private async Task LoadWorkflowInfo()
+    {
+        try
+        {
+            var health = await WorkflowService.ComputeClaimHealth(Claim?.ClaimNumber ?? string.Empty);
+            ClaimHealth = health;
+            if (!string.IsNullOrEmpty(Claim?.ClaimNumber))
+                WorkflowInstances = await Http.GetFromJsonAsync<List<WorkflowInstance>>($"/api/workflow/instances/{Claim.ClaimNumber}") ?? new List<WorkflowInstance>();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Failed load workflow info");
+        }
+    }
+
+    private async Task StartWorkflowInstance()
+    {
+        if (Claim == null || Claim.SubClaims == null || Claim.SubClaims.Count == 0) return;
+        var sub = Claim.SubClaims.First();
+        // For now pick versionId=1 as a simple default
+        long versionId = 1;
+        var payload = new { versionId = versionId, claimNumber = Claim.ClaimNumber, subClaimId = sub.SubClaimId };
+        var resp = await Http.PostAsJsonAsync("/api/workflow/instances/start", payload);
+        if (resp.IsSuccessStatusCode) await LoadWorkflowInfo();
+    }
+
+    private async Task StartWorkflowForSub(long subId, long? versionId = null)
+    {
+        if (Claim == null) return;
+        long vId = versionId ?? 1;
+        var payload = new { versionId = vId, claimNumber = Claim.ClaimNumber, subClaimId = subId };
+        var resp = await Http.PostAsJsonAsync("/api/workflow/instances/start", payload);
+        if (resp.IsSuccessStatusCode) await LoadWorkflowInfo();
+    }
+
     private async Task RefreshClaimLetters()
     {
         await LoadClaimFiles();
@@ -1270,7 +1382,7 @@
     {
         LettersStatus = string.Empty;
         if (Claim == null) return;
-        var sub = Claim.SubClaims.FirstOrDefault(s => s.Id.ToString() == SelectedSubClaimId);
+        var sub = Claim.SubClaims.FirstOrDefault(s => s.SubClaimId.ToString() == SelectedSubClaimId);
         var rule = Rules.FirstOrDefault(r => r.Id.ToString() == SelectedRuleId);
         if (sub == null || rule == null)
         {
@@ -1373,7 +1485,7 @@
                     Id = Guid.NewGuid(),
                     RuleId = rule?.Id,
                     ClaimNumber = Claim.ClaimNumber,
-                    SubClaimId = sub?.Id,
+                    SubClaimId = sub?.SubClaimId,
                     SubClaimFeatureNumber = sub?.FeatureNumber ?? 0,
                     DocumentNumber = Claim.ClaimNumber,
                     FileName = Path.GetFileName(outPath),
@@ -1413,7 +1525,7 @@
         try
         {
             var rule = Rules.FirstOrDefault(r => r.Id.ToString() == SelectedRuleId);
-            var sub = Claim?.SubClaims.FirstOrDefault(s => s.Id.ToString() == SelectedSubClaimId);
+            var sub = Claim?.SubClaims.FirstOrDefault(s => s.SubClaimId.ToString() == SelectedSubClaimId);
             if (rule == null || sub == null) return;
 
             // Determine template file name
